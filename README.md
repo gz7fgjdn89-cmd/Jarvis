@@ -46,6 +46,7 @@ jarvis update --check-only
 - **Capture:** stub by default; `mss` full desktop; Windows HWND PrintWindow for one background window.
 
 See `docs/desktop.md`.
+
 ## Layout
 
 See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`, `desktop.yaml`). UI: `src/jarvis/desktop/`. Launchers: `scripts/windows/`.
