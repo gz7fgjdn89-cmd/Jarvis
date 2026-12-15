@@ -286,16 +286,36 @@ def test_shortcut_paths_exist():
     assert paths["bat"].exists()
     assert paths["vbs"].exists()
     assert paths["ico"].exists()
+    assert paths["install_vbs"].exists()
     assert paths["install_ps1"].exists()
 
 
 def test_windows_launcher_scripts_are_ascii():
-    """PowerShell 5.1 chokes on smart quotes / em-dashes in .ps1 files."""
+    """cmd / WScript / legacy PS1 all stay ASCII (no smart quotes / em-dashes)."""
     from jarvis.desktop.shortcut import launcher_paths
 
     paths = launcher_paths()
-    for key in ("bat", "vbs", "install_ps1"):
+    for key in ("bat", "vbs", "install_vbs", "install_ps1"):
         data = paths[key].read_bytes()
         assert data[:3] != b"\xef\xbb\xbf", f"{key} has UTF-8 BOM"
         non_ascii = [b for b in data if b > 127]
         assert not non_ascii, f"{key} has non-ASCII bytes: {non_ascii[:8]!r}"
+
+
+def test_shortcut_installer_avoids_powershell():
+    from pathlib import Path
+
+    src = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "jarvis"
+        / "desktop"
+        / "shortcut.py"
+    )
+    text = src.read_text(encoding="utf-8")
+    # Primary install path must be WScript / VBS, never invoke powershell.exe.
+    assert "_install_via_com" in text
+    assert "wscript" in text.lower()
+    assert '"powershell"' not in text
+    assert "'powershell'" not in text
+    assert "powershell.exe" not in text.lower()

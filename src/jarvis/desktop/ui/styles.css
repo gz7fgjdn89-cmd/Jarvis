@@ -366,11 +366,14 @@ body.booting #app-chip {
   opacity: 0;
   visibility: hidden;
   pointer-events: none !important;
+  z-index: -1;
 }
 
 /* Belt-and-suspenders: once booting ends, never block the HUD. */
 body:not(.booting) .boot-overlay {
   pointer-events: none !important;
+  visibility: hidden !important;
+  z-index: -1 !important;
 }
 
 .boot-reactor {

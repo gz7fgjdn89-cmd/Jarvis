@@ -11,15 +11,15 @@
 
 Do this once after cloning. Terminal is only needed here.
 
-```powershell
+```text
 cd path\to\Jarvis
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -e ".[dev,windows]"
-# Desktop icon (cyan HUD avatar .ico):
-powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1
-# Or: jarvis install-shortcut
+jarvis install-shortcut
 ```
+
+Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell).
 
 For real screen grabs day-to-day, edit `configs\capture.yaml`:
 
@@ -54,7 +54,9 @@ Dirty tree: the HUD asks **Update anyway?** before pulling. Confirmed pulls stil
 
 ### Update without the HUD
 
-```powershell
+Prefer the HUD **↻** button (no terminal). If you must use a shell:
+
+```text
 cd path\to\Jarvis
 git pull
 .\.venv\Scripts\activate
@@ -62,6 +64,8 @@ pip install -e ".[windows]"
 ```
 
 Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
+
+HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip via `python.exe` (never `pythonw`), then restarts through the same VBS/BAT launcher.
 
 ## HUD clicks dead / crash after Desktop launch (hardened)
 

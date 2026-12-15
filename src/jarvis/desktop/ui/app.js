@@ -32,8 +32,8 @@ let pendingTurnText = null;
 let turnUnlockTimer = null;
 let bootPollTimer = null;
 const CLICK_DEBOUNCE_MS = 280;
-const BOOT_MIN_MS = 2200;
-const BOOT_MAX_MS = 8000;
+const BOOT_MIN_MS = 1800;
+const BOOT_MAX_MS = 5000;
 let lastSendAt = 0;
 let lastUpdateAt = 0;
 let lastMicAt = 0;
@@ -79,6 +79,14 @@ function finishBootOverlay(force) {
   if (bootOverlay) {
     bootOverlay.classList.add("boot-done");
     bootOverlay.setAttribute("aria-busy", "false");
+    // After fade, yank from layout so a stuck opacity cannot block clicks.
+    setTimeout(() => {
+      try {
+        bootOverlay.style.display = "none";
+      } catch (e) {
+        /* ignore */
+      }
+    }, 500);
   }
   document.body.classList.remove("booting");
   // WebView2 from hidden .vbs often needs staggered focus after overlay fade.

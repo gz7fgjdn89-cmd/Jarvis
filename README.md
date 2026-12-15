@@ -25,16 +25,18 @@ Stack: **pywebview + HTML/CSS HUD** talking to the existing Python `jarvis` pack
 
 **First time (once):**
 
-```powershell
+```text
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -e ".[dev,windows]"
-powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1
+jarvis install-shortcut
 ```
+
+Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell needed).
 
 **Every day:** double-click **JARVIS** on the Desktop. Tap **↻** in the HUD to pull `main` + reinstall `.[windows]` (asks before touching a dirty tree).
 
-```powershell
+```text
 jarvis ui
 jarvis speak "Good evening, sir."
 jarvis update --check-only

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from jarvis.config import repo_root
 
@@ -16,16 +17,105 @@ DEFAULT_REMOTE = "origin"
 DEFAULT_BRANCH = "main"
 DEFAULT_EXTRAS = "windows"
 
+# Common Git for Windows install locations (VBS/Desktop launch often has a bare PATH).
+_WIN_GIT_CANDIDATES = (
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "cmd" / "git.exe",
+    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    / "Git"
+    / "cmd"
+    / "git.exe",
+    Path(os.environ.get("LocalAppData", "")) / "Programs" / "Git" / "cmd" / "git.exe",
+    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "git.exe",
+    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+    / "Git"
+    / "bin"
+    / "git.exe",
+)
+
 RunFn = Callable[[Sequence[str], Path], subprocess.CompletedProcess[str]]
 
 
+def resolve_git_exe() -> str:
+    """
+    Return an absolute git.exe when possible.
+
+    Desktop .vbs → .bat launches often inherit a minimal PATH where bare `git`
+    is missing even though Git for Windows is installed.
+    """
+    which = shutil.which("git")
+    if which:
+        return which
+    if sys.platform == "win32":
+        for candidate in _WIN_GIT_CANDIDATES:
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
+    return "git"
+
+
+def ensure_git_on_path(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Copy env and prepend the directory that contains git.exe when resolved."""
+    out = dict(env if env is not None else os.environ)
+    git = resolve_git_exe()
+    git_path = Path(git)
+    if git_path.is_file():
+        git_dir = str(git_path.parent)
+        path = out.get("PATH") or out.get("Path") or ""
+        parts = path.split(os.pathsep) if path else []
+        if git_dir not in parts:
+            out["PATH"] = git_dir + (os.pathsep + path if path else "")
+    return out
+
+
+def console_python(preferred: str | None = None) -> str:
+    """
+    Prefer python.exe over pythonw.exe for pip / tooling.
+
+    `pythonw -m pip` under a hidden VBS parent often hangs or exits silently.
+    """
+    current = preferred or sys.executable
+    if sys.platform != "win32":
+        return current
+    path = Path(current)
+    if path.name.lower() == "pythonw.exe":
+        sibling = path.with_name("python.exe")
+        if sibling.is_file():
+            return str(sibling)
+    return current
+
+
+def gui_python(preferred: str | None = None) -> str:
+    """Prefer pythonw.exe for HUD relaunch when the venv has it."""
+    current = preferred or sys.executable
+    if sys.platform != "win32":
+        return current
+    path = Path(current)
+    if path.name.lower() == "python.exe":
+        sibling = path.with_name("pythonw.exe")
+        if sibling.is_file():
+            return str(sibling)
+    if path.name.lower() == "pythonw.exe" and path.is_file():
+        return str(path)
+    # Fall back to console python from the same Scripts dir if needed.
+    return console_python(current)
+
+
 def _default_run(cmd: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    env = ensure_git_on_path()
+    env.setdefault("PYTHONUTF8", "1")
+    # Swap bare `git` for a resolved absolute path when PATH is still bare.
+    argv = list(cmd)
+    if argv and argv[0] == "git":
+        argv[0] = resolve_git_exe()
     return subprocess.run(
-        list(cmd),
+        argv,
         cwd=str(cwd),
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 
@@ -79,6 +169,20 @@ def check_updates(
     fetch = _git(run, root, "fetch", remote, branch)
     if fetch.returncode != 0:
         err = (fetch.stderr or fetch.stdout or "fetch failed").strip()
+        err_l = err.lower()
+        missing = (
+            "not recognized" in err_l
+            or "not found" in err_l
+            or "errno 2" in err_l
+            or "the system cannot find" in err_l
+            or "no such file" in err_l
+        )
+        if missing or (resolve_git_exe() == "git" and shutil.which("git") is None):
+            err = (
+                "git not found on PATH (Desktop VBS launch). "
+                "Install Git for Windows, or re-open via scripts\\windows\\launch-jarvis.bat. "
+                f"Detail: {err}"
+            )
         return {
             "ok": False,
             "behind": False,
@@ -140,8 +244,10 @@ def _pip_reinstall(
     python: str,
     run: RunFn,
 ) -> subprocess.CompletedProcess[str]:
+    # Always use console python for pip (never pythonw).
+    py = console_python(python)
     spec = f".[{extras}]" if extras else "."
-    return run([python, "-m", "pip", "install", "-e", spec], cwd=root)
+    return run([py, "-m", "pip", "install", "-e", spec], cwd=root)
 
 
 def apply_updates(
@@ -160,7 +266,7 @@ def apply_updates(
     Refuses dirty working trees unless confirm_dirty=True (still never hard-resets).
     """
     root = (root or repo_root()).resolve()
-    python = python or sys.executable
+    python = console_python(python or sys.executable)
     status = check_updates(root, remote=remote, branch=branch, run=run)
     if not status["ok"]:
         return {**status, "updated": False, "reinstalled": False}
@@ -222,40 +328,97 @@ def apply_updates(
     }
 
 
-def schedule_ui_restart(delay_sec: float = 0.6) -> None:
-    """Spawn a fresh `jarvis ui` then exit this process (after a short delay)."""
+def _launcher_vbs(root: Path) -> Path | None:
+    vbs = root / "scripts" / "windows" / "launch-jarvis.vbs"
+    return vbs if vbs.is_file() else None
+
+
+def _launcher_bat(root: Path) -> Path | None:
+    bat = root / "scripts" / "windows" / "launch-jarvis.bat"
+    return bat if bat.is_file() else None
+
+
+def schedule_ui_restart(delay_sec: float = 0.8) -> None:
+    """
+    Spawn a fresh HUD then hard-exit this process.
+
+    Prefers the Desktop VBS/BAT launcher so git PATH, deps ensure, and pythonw
+    handling match a normal double-click — no PowerShell.
+    """
 
     def _restart() -> None:
         root = repo_root()
+        env = ensure_git_on_path()
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONUNBUFFERED", "1")
         creationflags = 0
         if sys.platform == "win32":
             creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
                 subprocess, "DETACHED_PROCESS", 0x00000008
             )
-        # Prefer console python for relaunch so a failed restart is visible in logs;
-        # fall back to whatever sys.executable is (may be pythonw).
-        python = sys.executable
-        if sys.platform == "win32":
-            candidate = Path(sys.executable).with_name("python.exe")
-            if candidate.is_file():
-                python = str(candidate)
-        env = os.environ.copy()
-        env.setdefault("PYTHONUTF8", "1")
+
+        log_dir = root / "out"
         try:
-            log_dir = root / "out"
             log_dir.mkdir(parents=True, exist_ok=True)
             log_path = log_dir / "jarvis-ui.log"
             log_fh = open(log_path, "a", encoding="utf-8")
-            subprocess.Popen(
-                [python, "-m", "jarvis.cli", "ui"],
-                cwd=str(root),
-                stdout=log_fh,
-                stderr=log_fh,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
-                start_new_session=(sys.platform != "win32"),
-                env=env,
-            )
+        except OSError as exc:
+            log.error("Cannot open restart log: %s", exc)
+            log_fh = subprocess.DEVNULL
+
+        try:
+            vbs = _launcher_vbs(root) if sys.platform == "win32" else None
+            bat = _launcher_bat(root) if sys.platform == "win32" else None
+            if vbs is not None:
+                # wscript.exe runs the silent launcher (same as Desktop shortcut).
+                wscript = (
+                    Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                    / "System32"
+                    / "wscript.exe"
+                )
+                cmd = [
+                    str(wscript) if wscript.is_file() else "wscript.exe",
+                    "//B",
+                    "//Nologo",
+                    str(vbs),
+                ]
+                log.info("Restarting HUD via VBS launcher: %s", vbs)
+                subprocess.Popen(
+                    cmd,
+                    cwd=str(root),
+                    stdout=log_fh,
+                    stderr=log_fh,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    env=env,
+                    close_fds=True,
+                )
+            elif bat is not None:
+                log.info("Restarting HUD via BAT launcher: %s", bat)
+                subprocess.Popen(
+                    ["cmd.exe", "/c", str(bat)],
+                    cwd=str(root),
+                    stdout=log_fh,
+                    stderr=log_fh,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    env=env,
+                    close_fds=True,
+                )
+            else:
+                python = gui_python()
+                log.info("Restarting HUD via %s -m jarvis.cli ui", python)
+                subprocess.Popen(
+                    [python, "-m", "jarvis.cli", "ui"],
+                    cwd=str(root),
+                    stdout=log_fh,
+                    stderr=log_fh,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                    start_new_session=(sys.platform != "win32"),
+                    env=env,
+                    close_fds=True,
+                )
         except Exception as exc:
             log.error("Failed to relaunch UI: %s", exc)
             return

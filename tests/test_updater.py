@@ -4,7 +4,13 @@ import subprocess
 from pathlib import Path
 from typing import Sequence
 
-from jarvis.desktop.updater import apply_updates, check_updates, working_tree_dirty
+from jarvis.desktop.updater import (
+    apply_updates,
+    check_updates,
+    console_python,
+    gui_python,
+    working_tree_dirty,
+)
 
 
 class FakeGit:
@@ -119,3 +125,43 @@ def test_working_tree_dirty_helper(tmp_path: Path):
     assert working_tree_dirty(tmp_path, run=fake) is False
     fake.dirty = True
     assert working_tree_dirty(tmp_path, run=fake) is True
+
+
+def test_console_python_prefers_python_exe_over_pythonw(tmp_path: Path, monkeypatch):
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    py = scripts / "python.exe"
+    pyw = scripts / "pythonw.exe"
+    py.write_text("", encoding="utf-8")
+    pyw.write_text("", encoding="utf-8")
+    monkeypatch.setattr("jarvis.desktop.updater.sys.platform", "win32")
+    assert Path(console_python(str(pyw))).name.lower() == "python.exe"
+    assert Path(console_python(str(py))).name.lower() == "python.exe"
+
+
+def test_gui_python_prefers_pythonw(tmp_path: Path, monkeypatch):
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    py = scripts / "python.exe"
+    pyw = scripts / "pythonw.exe"
+    py.write_text("", encoding="utf-8")
+    pyw.write_text("", encoding="utf-8")
+    monkeypatch.setattr("jarvis.desktop.updater.sys.platform", "win32")
+    assert Path(gui_python(str(py))).name.lower() == "pythonw.exe"
+
+
+def test_apply_uses_console_python_not_pythonw(tmp_path: Path, monkeypatch):
+    fake = FakeGit()
+    fake.behind = 1
+    scripts = tmp_path / "Scripts"
+    scripts.mkdir()
+    py = scripts / "python.exe"
+    pyw = scripts / "pythonw.exe"
+    py.write_text("", encoding="utf-8")
+    pyw.write_text("", encoding="utf-8")
+    monkeypatch.setattr("jarvis.desktop.updater.sys.platform", "win32")
+    result = apply_updates(tmp_path, run=fake, extras="windows", python=str(pyw))
+    assert result["ok"] is True
+    pip_calls = [c for c in fake.calls if len(c) >= 3 and c[1] == "-m" and c[2] == "pip"]
+    assert pip_calls
+    assert Path(pip_calls[0][0]).name.lower() == "python.exe"
