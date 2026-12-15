@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from jarvis.core.types import ContextPacket, RouteDecision
+from jarvis.routing.ollama_lifecycle import (
+    DEFAULT_FALLBACKS,
+    OllamaReady,
+    ensure_ollama_ready,
+)
 from jarvis.routing.vision_http import (
     http_json,
     image_data_url,
@@ -13,6 +18,8 @@ from jarvis.routing.vision_http import (
 )
 
 log = logging.getLogger(__name__)
+
+StatusFn = Callable[[str], None]
 
 DESCRIBE_PROMPT = (
     "Describe what is visible on this screen capture in clear, concise English. "
@@ -28,15 +35,26 @@ class LocalVlmRouter:
       stub      — CI-safe placeholder
       ollama    — Ollama /api/chat with images (Vulkan-capable install)
       llama_cpp — llama.cpp OpenAI-compatible /v1/chat/completions
-      auto      — try ollama, then llama_cpp, else honest unavailable
+      auto      — try ollama (auto-start/pull), then llama_cpp, else honest unavailable
     """
 
     name = "local"
 
-    def __init__(self, cfg: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        cfg: dict[str, Any] | None = None,
+        *,
+        on_status: StatusFn | None = None,
+    ) -> None:
         self.cfg = cfg or {}
+        self.on_status = on_status
         self.provider = str(self.cfg.get("provider", "stub")).lower()
         self.model = str(self.cfg.get("vlm_model", "qwen3-vl:4b"))
+        raw_fb = self.cfg.get("vlm_model_fallbacks")
+        if isinstance(raw_fb, list) and raw_fb:
+            self.model_fallbacks = [str(x) for x in raw_fb]
+        else:
+            self.model_fallbacks = list(DEFAULT_FALLBACKS)
         self.ollama_host = str(self.cfg.get("ollama_host", "http://127.0.0.1:11434")).rstrip(
             "/"
         )
@@ -44,6 +62,17 @@ class LocalVlmRouter:
             self.cfg.get("llama_cpp_host", "http://127.0.0.1:8080")
         ).rstrip("/")
         self.timeout = float(self.cfg.get("timeout_sec", 120))
+        self.ollama_autostart = bool(self.cfg.get("ollama_autostart", True))
+        self.ollama_auto_pull = bool(self.cfg.get("ollama_auto_pull", True))
+        self.ollama_start_timeout = float(self.cfg.get("ollama_start_timeout_sec", 60))
+        self.ollama_pull_timeout = float(self.cfg.get("ollama_pull_timeout_sec", 600))
+
+    def _set_status(self, text: str) -> None:
+        if self.on_status is not None:
+            try:
+                self.on_status(text)
+            except Exception as exc:
+                log.debug("on_status failed: %s", exc)
 
     def route(self, packet: ContextPacket, workflow_id: str = "describe") -> RouteDecision:
         if self.provider == "stub":
@@ -82,24 +111,42 @@ class LocalVlmRouter:
             summary=summary,
         )
 
+    def _ensure_ollama(self) -> OllamaReady:
+        return ensure_ollama_ready(
+            self.ollama_host,
+            model=self.model,
+            fallbacks=self.model_fallbacks,
+            autostart=self.ollama_autostart,
+            auto_pull=self.ollama_auto_pull,
+            start_timeout_sec=self.ollama_start_timeout,
+            pull_timeout_sec=self.ollama_pull_timeout,
+            on_status=self._set_status,
+        )
+
     def _route_auto(self, packet: ContextPacket, workflow_id: str) -> RouteDecision:
-        if probe_url(f"{self.ollama_host}/api/tags"):
-            return self._route_ollama(packet, workflow_id)
+        ensured = self._ensure_ollama()
+        if ensured.ok and ensured.model:
+            return self._ollama_chat(packet, workflow_id, model=ensured.model)
+
         if probe_url(f"{self.llama_cpp_host}/v1/models") or probe_url(
             f"{self.llama_cpp_host}/health"
         ):
             return self._route_llama_cpp(packet, workflow_id)
+
         # Confidence above typical escalate threshold: this is an honest local
         # answer (offline guidance), not a failed classify that needs Grok stub.
+        ollama_note = ensured.message or "Ollama unavailable"
         return RouteDecision(
             lane="local",
             workflow_id=workflow_id,
             reason="no local VLM endpoint reachable",
             confidence=0.6,
             summary=(
-                "No local VLM is running. On this AMD RX 5700 host, start "
-                f"llama.cpp (Vulkan) at {self.llama_cpp_host} or Ollama Vulkan "
-                f"at {self.ollama_host} with model {self.model}. "
+                f"{ollama_note}\n"
+                "No local VLM is ready. On this AMD RX 5700 host, install Ollama once "
+                f"(docs/ollama.md) — Jarvis will auto-start it at {self.ollama_host} "
+                f"with model {self.model} — or run llama.cpp (Vulkan) at "
+                f"{self.llama_cpp_host}. "
                 "Grok web premium is not an API — set XAI_API_KEY + grok.provider=xai "
                 "to outsource, or keep typing while local is offline."
             ),
@@ -114,11 +161,32 @@ class LocalVlmRouter:
         return path
 
     def _route_ollama(self, packet: ContextPacket, workflow_id: str) -> RouteDecision:
+        ensured = self._ensure_ollama()
+        if not ensured.ok or not ensured.model:
+            msg = ensured.message or "Ollama not ready"
+            log.warning("ollama ensure failed: %s", msg)
+            return RouteDecision(
+                lane="local",
+                workflow_id=workflow_id,
+                reason="ollama not ready",
+                confidence=0.25,
+                summary=(
+                    f"Local Ollama not ready ({msg}). "
+                    f"Install once from docs/ollama.md, then retry describe. "
+                    f"Expected host {self.ollama_host}, model {self.model}."
+                ),
+            )
+        return self._ollama_chat(packet, workflow_id, model=ensured.model)
+
+    def _ollama_chat(
+        self, packet: ContextPacket, workflow_id: str, *, model: str
+    ) -> RouteDecision:
         try:
             path = self._require_image(packet)
+            self._set_status("Analyzing…")
             b64 = image_to_base64(path)
             payload = {
-                "model": self.model,
+                "model": model,
                 "stream": False,
                 "messages": [
                     {
@@ -142,7 +210,7 @@ class LocalVlmRouter:
             return RouteDecision(
                 lane="local",
                 workflow_id=workflow_id,
-                reason=f"ollama {self.model}",
+                reason=f"ollama {model}",
                 confidence=0.85,
                 summary=text,
             )
@@ -155,7 +223,7 @@ class LocalVlmRouter:
                 confidence=0.25,
                 summary=(
                     f"Local Ollama vision failed ({exc}). "
-                    f"Confirm Ollama Vulkan is up at {self.ollama_host} with {self.model}. "
+                    f"Confirm Ollama Vulkan is up at {self.ollama_host} with {model}. "
                     "No CUDA required on RX 5700."
                 ),
             )
@@ -163,6 +231,7 @@ class LocalVlmRouter:
     def _route_llama_cpp(self, packet: ContextPacket, workflow_id: str) -> RouteDecision:
         try:
             path = self._require_image(packet)
+            self._set_status("Analyzing…")
             data_url = image_data_url(path)
             payload = {
                 "model": self.model,

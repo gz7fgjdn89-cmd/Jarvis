@@ -48,8 +48,9 @@ def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
     seen: dict[str, str] = {}
 
     class FakeRouter:
-        def __init__(self, cfg):
+        def __init__(self, cfg, *, on_status=None):
             seen["local_provider"] = str((cfg.get("local") or {}).get("provider"))
+            seen["has_on_status"] = on_status is not None
 
         def decide(self, packet, workflow_id="describe"):
             from jarvis.core.types import RouteDecision
@@ -73,6 +74,7 @@ def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
     assert result["ok"] is True
     assert result["screen_ask"] is True
     assert seen["local_provider"] == "auto"
+    assert seen["has_on_status"] is True
 
 
 def test_smoke_turn_grok_keyword_triggers_outsource_note():

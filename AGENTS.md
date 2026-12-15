@@ -31,7 +31,7 @@ pytest
 
 | Lane | Module | Default |
 |------|--------|---------|
-| Local | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` (Ollama / llama.cpp Vulkan) |
+| Local | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` (auto-start Ollama + pull VL model / llama.cpp Vulkan) |
 | Grok | `jarvis.routing.grok` | stub; real vision needs `XAI_API_KEY` (premium chat ≠ API) |
 | Specialist | `jarvis.specialists.*` | `image_to_3d` stub |
 | Policy | `jarvis.routing.policy.RoutingOrchestrator` | local-first; force-outsource list in `configs/routing.yaml` |
@@ -56,10 +56,12 @@ pytest
 
 ## Suggested local models (this host: RX 5700 ~8 GB VRAM)
 
-- **Primary:** `qwen3-vl:4b` (Q4) via llama.cpp Vulkan / Ollama Vulkan
+- **Primary:** `qwen3-vl:4b` (Q4) via Ollama Vulkan (auto-start on describe) / llama.cpp Vulkan
+- **Fallback pull:** `qwen2.5vl:3b` then `qwen3-vl:2b` (`configs/routing.yaml` `vlm_model_fallbacks`)
 - **Watch-loop / safer:** `qwen3-vl:2b` or MiniCPM-V / SmolVLM-class
 - **Optional text router:** `qwen2.5:1.5b` on CPU (avoid a second VLM in VRAM)
 - **Avoid as default:** `qwen3-vl:8b` — too tight with Windows + 16 GB system RAM
+- **One-time Ollama install:** `docs/ollama.md` — do not require opening Ollama separately day-to-day
 
 ## Do not
 
