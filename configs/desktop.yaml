@@ -1,0 +1,7 @@
+# Desktop HUD preferences (Ferdinand's Windows box)
+check_updates_on_launch: true
+# When true and the tree is clean + behind origin/main, apply pull + pip without asking.
+auto_apply_on_launch: false
+update_remote: origin
+update_branch: main
+update_extras: windows

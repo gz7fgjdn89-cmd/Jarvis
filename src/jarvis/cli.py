@@ -116,6 +116,38 @@ def cmd_speak(args: argparse.Namespace) -> int:
     return 0 if result.get("ok") else 1
 
 
+def cmd_install_shortcut(_: argparse.Namespace) -> int:
+    from jarvis.desktop.shortcut import install_desktop_shortcut
+
+    result = install_desktop_shortcut()
+    print(result.get("message") or result)
+    return 0 if result.get("ok") else 1
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    from jarvis.desktop.updater import apply_updates, check_updates
+
+    cfgs = load_configs()
+    desk = cfgs.get("desktop") or {}
+    remote = str(desk.get("update_remote") or "origin")
+    branch = str(desk.get("update_branch") or "main")
+    extras = str(desk.get("update_extras") or "windows")
+    if args.check_only:
+        result = check_updates(remote=remote, branch=branch)
+    else:
+        result = apply_updates(
+            remote=remote,
+            branch=branch,
+            extras=extras,
+            confirm_dirty=bool(args.confirm_dirty),
+        )
+    print(result.get("message") or result)
+    if result.get("needs_confirm"):
+        print("Re-run with --confirm-dirty to proceed despite local changes (no hard reset).")
+        return 2
+    return 0 if result.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -143,6 +175,28 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("speak", help="Speak text via configured TTS (edge-tts / SAPI)")
     sp.add_argument("text", help="Text to speak")
     sp.set_defaults(func=cmd_speak)
+
+    sc = sub.add_parser(
+        "install-shortcut",
+        help="Create a Desktop JARVIS shortcut (Windows; uses scripts/windows)",
+    )
+    sc.set_defaults(func=cmd_install_shortcut)
+
+    up = sub.add_parser(
+        "update",
+        help="Fetch/pull origin/main and reinstall .[windows] (same as HUD ↻)",
+    )
+    up.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only fetch and report behind/dirty; do not pull",
+    )
+    up.add_argument(
+        "--confirm-dirty",
+        action="store_true",
+        help="Allow pull when the working tree has local changes (never hard-resets)",
+    )
+    up.set_defaults(func=cmd_update)
 
     return p
 

@@ -22,6 +22,8 @@ jarvis arm move_to --x 0.05 --y 0.2 --z 0.1
 pip install -e ".[windows]"   # HUD + mss + edge-tts + STT
 jarvis ui
 jarvis speak "Systems online."
+jarvis install-shortcut       # Windows Desktop icon (once)
+jarvis update --check-only    # same as HUD ↻ (no terminal needed day-to-day)
 pytest
 ```
 

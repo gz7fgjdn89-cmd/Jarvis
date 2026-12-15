@@ -27,4 +27,5 @@ def load_configs(config_dir: Path | None = None) -> dict[str, dict[str, Any]]:
         "capture": load_yaml(root / "capture.yaml"),
         "safety": load_yaml(root / "safety.yaml"),
         "speech": load_yaml(root / "speech.yaml"),
+        "desktop": load_yaml(root / "desktop.yaml"),
     }

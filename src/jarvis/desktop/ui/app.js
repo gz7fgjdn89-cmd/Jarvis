@@ -7,7 +7,22 @@ const chipStatus = document.getElementById("chip-status");
 const btnSend = document.getElementById("btn-send");
 const btnMic = document.getElementById("btn-mic");
 const btnCollapse = document.getElementById("btn-collapse");
+const btnUpdate = document.getElementById("btn-update");
+const updateConfirm = document.getElementById("update-confirm");
+const updateConfirmMsg = document.getElementById("update-confirm-msg");
+const btnUpdateCancel = document.getElementById("btn-update-cancel");
+const btnUpdateYes = document.getElementById("btn-update-yes");
 const chip = document.getElementById("app-chip");
+
+function hideUpdateConfirm() {
+  updateConfirm.hidden = true;
+}
+
+function showUpdateConfirm(message) {
+  updateConfirmMsg.textContent =
+    message || "Local changes present. Update anyway? (never force-resets your files)";
+  updateConfirm.hidden = false;
+}
 
 function setStatus(text) {
   const t = text || "Idle";
@@ -123,6 +138,87 @@ chip.addEventListener("click", async () => {
   if (bridge) await bridge.expand();
 });
 
+async function runUpdate(confirmDirty) {
+  const bridge = await waitApi();
+  if (!bridge) {
+    addMessage("jarvis", "Bridge offline — cannot update.");
+    return;
+  }
+  hideUpdateConfirm();
+  btnUpdate.disabled = true;
+  setStatus("Updating…");
+  try {
+    const result = await bridge.apply_updates(Boolean(confirmDirty));
+    if (result && result.status) setStatus(result.status);
+    if (result && result.needs_confirm && !confirmDirty) {
+      showUpdateConfirm(result.message);
+      btnUpdate.disabled = false;
+      return;
+    }
+    if (result && result.message) {
+      addMessage("jarvis", result.message);
+    }
+    if (result && result.restarting) {
+      addMessage("jarvis", "Restarting HUD with the new build…");
+      return;
+    }
+    btnUpdate.disabled = false;
+    if (!result || !result.behind) {
+      setTimeout(() => setStatus("Idle"), 1600);
+    }
+  } catch (err) {
+    btnUpdate.disabled = false;
+    setStatus("Idle");
+    addMessage("jarvis", `Update error: ${err}`);
+  }
+}
+
+btnUpdate.addEventListener("click", async () => {
+  const bridge = await waitApi();
+  if (!bridge) {
+    addMessage("jarvis", "Bridge offline — run via Desktop shortcut or `jarvis ui`.");
+    return;
+  }
+  hideUpdateConfirm();
+  btnUpdate.disabled = true;
+  setStatus("Checking updates…");
+  try {
+    const checked = await bridge.check_for_updates();
+    if (checked && checked.status) setStatus(checked.status);
+    if (!checked || !checked.ok) {
+      addMessage("jarvis", (checked && checked.message) || "Update check failed.");
+      btnUpdate.disabled = false;
+      setTimeout(() => setStatus("Idle"), 2000);
+      return;
+    }
+    if (!checked.behind) {
+      addMessage("jarvis", checked.message || "Already up to date.");
+      btnUpdate.disabled = false;
+      setTimeout(() => setStatus("Idle"), 1600);
+      return;
+    }
+    if (checked.needs_confirm || checked.dirty) {
+      showUpdateConfirm(checked.message);
+      btnUpdate.disabled = false;
+      return;
+    }
+    await runUpdate(false);
+  } catch (err) {
+    btnUpdate.disabled = false;
+    setStatus("Idle");
+    addMessage("jarvis", `Update check error: ${err}`);
+  }
+});
+
+btnUpdateCancel.addEventListener("click", () => {
+  hideUpdateConfirm();
+  setStatus("Idle");
+});
+
+btnUpdateYes.addEventListener("click", () => {
+  runUpdate(true);
+});
+
 window.addEventListener("pywebviewready", async () => {
   const bridge = await waitApi();
   if (!bridge) return;
@@ -130,8 +226,28 @@ window.addEventListener("pywebviewready", async () => {
   setStatus(status);
   addMessage(
     "jarvis",
-    "Online. British TTS + window capture when configured.\nTry: “watch desktop” or “ask grok about this” — or tap the mic."
+    "Online. British TTS + window capture when configured.\nTry: “watch desktop” or “ask grok about this” — or tap ↻ to update from GitHub."
   );
+  try {
+    const launch = await bridge.on_launch_update_check();
+    if (launch && launch.skipped) return;
+    if (launch && launch.restarting) {
+      addMessage("jarvis", launch.message || "Applying update and restarting…");
+      return;
+    }
+    if (launch && launch.behind) {
+      addMessage(
+        "jarvis",
+        (launch.message || "Update available from GitHub.") +
+          (launch.dirty || launch.needs_confirm
+            ? " Tap ↻ and confirm — local changes will not be force-reset."
+            : " Tap ↻ to pull + reinstall.")
+      );
+      if (launch.status) setStatus(launch.status);
+    }
+  } catch (err) {
+    // Non-fatal: HUD still works offline / without git remote.
+  }
 });
 
 // Fallback greeting if opened outside pywebview (browser preview)

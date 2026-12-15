@@ -7,17 +7,42 @@
 - `pywebview` uses Edge **WebView2** on Windows (usually preinstalled) for an always-on-top HTML HUD.
 - Collapse/expand is a window resize + CSS chip mode driven by `JarvisBridge`.
 
-## Run (Windows)
+## First-time setup (once)
+
+Do this once after cloning. Terminal is only needed here.
 
 ```powershell
 cd path\to\Jarvis
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -e ".[dev,windows]"
-# Real one-window watch (example: Notepad). Edit configs\capture.yaml:
-#   provider: mss
-#   default_target: window
-#   window.title_contains: "Notepad"
+# Desktop icon (cyan HUD avatar .ico):
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1
+# Or: jarvis install-shortcut
+```
+
+Optional capture example — edit `configs\capture.yaml`:
+
+```yaml
+provider: mss
+default_target: window
+window:
+  title_contains: "Notepad"
+```
+
+## Every time (no terminal)
+
+1. Double-click **JARVIS** on the Desktop → HUD opens (venv + `jarvis ui`).
+2. Tap **↻** in the HUD to check/apply updates from `origin/main` (git pull `--ff-only` + `pip install -e ".[windows]"` + restart).
+3. On launch, JARVIS can check for updates (`configs/desktop.yaml` → `check_updates_on_launch`). It will not overwrite dirty local changes without asking.
+
+Dirty tree: the HUD asks **Update anyway?** before pulling. Confirmed pulls still never `git reset --hard`.
+
+## Run from terminal (optional)
+
+```powershell
+cd path\to\Jarvis
+.\.venv\Scripts\activate
 jarvis ui
 ```
 
@@ -28,6 +53,7 @@ pip install -e ".[dev,desktop]"
 jarvis ui
 ```
 
+CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis update --confirm-dirty`.
 ## Speech
 
 | Path | Behavior |
@@ -72,3 +98,7 @@ Minimized / GPU-protected apps may yield a blank frame — WinRT Graphics Captur
 | `Talking to Grok…` | Outsource keyword path |
 | `Speaking…` | TTS |
 | `Listening…` | Mic STT |
+| `Checking updates…` / `Update available` / `Up to date` | GitHub update check |
+| `Updating…` / `Confirm update` / `Restarting…` | Apply update flow |
+
+Update prefs live in `configs/desktop.yaml` (`check_updates_on_launch`, `auto_apply_on_launch`, remote/branch/extras).

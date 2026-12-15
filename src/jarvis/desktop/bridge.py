@@ -9,6 +9,7 @@ from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
 from jarvis.desktop.speech import SpeechIO
 from jarvis.desktop.status import StatusBus
+from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
 from jarvis.routing.policy import RoutingOrchestrator
 
 log = logging.getLogger(__name__)
@@ -35,11 +36,16 @@ class JarvisBridge:
         self.collapsed = False
         self._cfgs = load_configs()
         self.speech = SpeechIO(self._cfgs.get("speech"))
+        self._updating = False
         self.status.on_change(self._push_status)
         self.status.set("Idle")
 
     def bind_window(self, window: Any) -> None:
         self.window = window
+
+    def _desktop_cfg(self) -> dict[str, Any]:
+        cfg = self._cfgs.get("desktop") or {}
+        return cfg if isinstance(cfg, dict) else {}
 
     def _push_status(self, text: str) -> None:
         if self.window is None:
@@ -91,6 +97,110 @@ class JarvisBridge:
         result = self.speech.listen_once()
         self.status.set("Idle")
         return result
+
+    def check_for_updates(self) -> dict[str, Any]:
+        """Fetch origin/main and report behind/dirty — chip: Checking updates…"""
+        desk = self._desktop_cfg()
+        self.status.set("Checking updates…")
+        try:
+            result = check_updates(
+                remote=str(desk.get("update_remote") or "origin"),
+                branch=str(desk.get("update_branch") or "main"),
+            )
+        except Exception as exc:
+            self.status.set("Idle")
+            return {
+                "ok": False,
+                "behind": False,
+                "dirty": False,
+                "needs_confirm": False,
+                "message": str(exc),
+                "status": "Idle",
+            }
+        if result.get("behind"):
+            self.status.set("Update available")
+        else:
+            self.status.set("Up to date")
+        out = {**result, "status": self.status.text}
+        # Clear chip shortly after a quiet "up to date" so it does not stick.
+        if result.get("ok") and not result.get("behind"):
+            threading.Timer(2.0, lambda: self.status.set("Idle")).start()
+        return out
+
+    def apply_updates(self, confirm_dirty: bool = False) -> dict[str, Any]:
+        """
+        Pull if behind, reinstall .[windows], restart UI.
+        Never force over dirty local changes unless confirm_dirty is true.
+        """
+        if self._updating:
+            return {
+                "ok": False,
+                "updated": False,
+                "needs_confirm": False,
+                "message": "Update already in progress",
+                "status": self.status.text,
+            }
+        desk = self._desktop_cfg()
+        self._updating = True
+        self.status.set("Updating…")
+        try:
+            result = apply_updates(
+                remote=str(desk.get("update_remote") or "origin"),
+                branch=str(desk.get("update_branch") or "main"),
+                extras=str(desk.get("update_extras") or "windows"),
+                confirm_dirty=bool(confirm_dirty),
+            )
+        except Exception as exc:
+            self._updating = False
+            self.status.set("Idle")
+            return {
+                "ok": False,
+                "updated": False,
+                "needs_confirm": False,
+                "message": str(exc),
+                "status": "Idle",
+            }
+
+        if result.get("needs_confirm") and not confirm_dirty:
+            self._updating = False
+            self.status.set("Confirm update")
+            return {**result, "status": self.status.text, "restarting": False}
+
+        if not result.get("ok"):
+            self._updating = False
+            self.status.set("Update failed")
+            threading.Timer(3.0, lambda: self.status.set("Idle")).start()
+            return {**result, "status": self.status.text, "restarting": False}
+
+        if result.get("updated"):
+            self.status.set("Restarting…")
+            schedule_ui_restart()
+            return {**result, "status": self.status.text, "restarting": True}
+
+        self._updating = False
+        self.status.set("Up to date")
+        threading.Timer(2.0, lambda: self.status.set("Idle")).start()
+        return {**result, "status": self.status.text, "restarting": False}
+
+    def on_launch_update_check(self) -> dict[str, Any]:
+        """Optional launch hook: check (and maybe auto-apply) per configs/desktop.yaml."""
+        desk = self._desktop_cfg()
+        if not desk.get("check_updates_on_launch", True):
+            return {
+                "ok": True,
+                "skipped": True,
+                "message": "Launch update check disabled",
+                "status": self.status.text,
+            }
+        checked = self.check_for_updates()
+        if (
+            desk.get("auto_apply_on_launch")
+            and checked.get("ok")
+            and checked.get("behind")
+            and not checked.get("dirty")
+        ):
+            return self.apply_updates(confirm_dirty=False)
+        return {**checked, "skipped": False}
 
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
