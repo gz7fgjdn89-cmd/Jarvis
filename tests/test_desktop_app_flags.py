@@ -27,7 +27,22 @@ def test_launcher_bat_logs_and_prefers_pythonw():
     assert "pythonw.exe" in text
     assert "jarvis-launch.log" in text
     assert "Git\\cmd" in text
+    assert "Git\\bin" in text
     assert "jarvis.desktop.deps" in text
+    assert "%PY%" in text  # deps / retry always use console python.exe
+
+
+def test_launcher_vbs_prepends_git_path():
+    vbs = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows"
+        / "launch-jarvis.vbs"
+    )
+    text = vbs.read_text(encoding="ascii")
+    assert "Git\\cmd" in text
+    assert "PATH" in text
+    assert "launch-jarvis.bat" in text
 
 
 def test_boot_overlay_markup_and_guards():
@@ -48,9 +63,23 @@ def test_boot_overlay_markup_and_guards():
     assert "BOOT_MAX_MS" in js
     assert "jarvisForceInteractive" in js
     assert "finishBootOverlay" in js
+    assert "bootOverlay.style.display" in js or 'display = "none"' in js
     assert "Analyzing…" in js
     assert 'id="desktop-confirm"' in html
     assert "showDesktopConfirm" in js
     assert "confirm_desktop_action" in js
     assert "focus retry" in app_py or "Timer" in app_py
     assert "jarvisBridgeReady" in app_py
+    assert "jarvisForceInteractive" in app_py
+    assert "force-interactive" in app_py or "_force_interactive" in app_py
+    assert "schedule_ui_restart" not in app_py  # restart lives in updater
+    updater = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "jarvis"
+        / "desktop"
+        / "updater.py"
+    ).read_text(encoding="utf-8")
+    assert "launch-jarvis.vbs" in updater
+    assert "console_python" in updater
+    assert "resolve_git_exe" in updater

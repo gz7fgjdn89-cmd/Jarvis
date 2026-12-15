@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
 rem Launch JARVIS HUD from the repo venv (double-click / Desktop shortcut).
-rem Keep this file ASCII-only (PowerShell 5.1 / cmd safe).
+rem Keep this file ASCII-only (cmd / WScript safe - no PowerShell required).
 set "SCRIPT_DIR=%~dp0"
 rem scripts\windows -> repo root
 for %%I in ("%SCRIPT_DIR%\..\..") do set "REPO_ROOT=%%~fI"
@@ -11,8 +11,11 @@ set "PYTHONUNBUFFERED=1"
 
 rem Ensure git is findable when launched from a minimal WScript environment.
 if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
+if exist "%ProgramFiles%\Git\bin\git.exe" set "PATH=%ProgramFiles%\Git\bin;%PATH%"
 if exist "%ProgramFiles(x86)%\Git\cmd\git.exe" set "PATH=%ProgramFiles(x86)%\Git\cmd;%PATH%"
+if exist "%ProgramFiles(x86)%\Git\bin\git.exe" set "PATH=%ProgramFiles(x86)%\Git\bin;%PATH%"
 if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Programs\Git\cmd;%PATH%"
+if exist "%LocalAppData%\Programs\Git\bin\git.exe" set "PATH=%LocalAppData%\Programs\Git\bin;%PATH%"
 
 if not exist "%REPO_ROOT%\out" mkdir "%REPO_ROOT%\out"
 set "LAUNCH_LOG=%REPO_ROOT%\out\jarvis-launch.log"
@@ -36,9 +39,10 @@ if exist "%PYW%" (
 )
 
 echo [%DATE% %TIME%] using %RUNNER%>> "%LAUNCH_LOG%"
+where git >> "%LAUNCH_LOG%" 2>&1
 
 rem Ensure sounddevice + SpeechRecognition after a plain git pull (no HUD Update).
-rem Uses console python.exe so pip output lands in the launch log.
+rem Uses console python.exe so pip output lands in the launch log (never pythonw).
 echo [%DATE% %TIME%] ensure speech deps>> "%LAUNCH_LOG%"
 "%PY%" -m jarvis.desktop.deps >> "%LAUNCH_LOG%" 2>&1
 if not "%ERRORLEVEL%"=="0" (

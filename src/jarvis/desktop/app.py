@@ -114,6 +114,17 @@ def run_desktop() -> int:
         except Exception as exc:
             log.debug("focus evaluate_js: %s", exc)
 
+    def _force_interactive() -> None:
+        """Python-side failsafe if the boot overlay JS timer never fires."""
+        try:
+            window.evaluate_js(
+                "try {"
+                "  window.jarvisForceInteractive && window.jarvisForceInteractive();"
+                "} catch (e) {}"
+            )
+        except Exception as exc:
+            log.debug("force interactive: %s", exc)
+
     def _on_ready() -> None:
         """First paint + retries — Desktop .vbs launch often needs a second focus."""
         _activate_and_focus()
@@ -123,6 +134,11 @@ def run_desktop() -> int:
                 threading.Timer(delay_ms / 1000.0, _activate_and_focus).start()
             except Exception as exc:
                 log.debug("focus retry schedule: %s", exc)
+        # Absolute unlock if JS BOOT_MAX_MS / bridge poll stalled (hidden .vbs).
+        try:
+            threading.Timer(5.5, _force_interactive).start()
+        except Exception as exc:
+            log.debug("force-interactive schedule: %s", exc)
 
     log.info("Starting JARVIS HUD (always on top); log=%s", log_path)
     # Private HTTP server: file:// + WebView2 is flaky for js_api when the
