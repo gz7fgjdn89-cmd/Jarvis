@@ -85,3 +85,15 @@ def test_shortcut_paths_exist():
     assert paths["vbs"].exists()
     assert paths["ico"].exists()
     assert paths["install_ps1"].exists()
+
+
+def test_windows_launcher_scripts_are_ascii():
+    """PowerShell 5.1 chokes on smart quotes / em-dashes in .ps1 files."""
+    from jarvis.desktop.shortcut import launcher_paths
+
+    paths = launcher_paths()
+    for key in ("bat", "vbs", "install_ps1"):
+        data = paths[key].read_bytes()
+        assert data[:3] != b"\xef\xbb\xbf", f"{key} has UTF-8 BOM"
+        non_ascii = [b for b in data if b > 127]
+        assert not non_ascii, f"{key} has non-ASCII bytes: {non_ascii[:8]!r}"

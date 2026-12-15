@@ -17,7 +17,7 @@ foreach ($p in @($Vbs, $Ico, $Bat)) {
 
 $Python = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path $Python)) {
-    Write-Warning "No .venv yet at $Python — create the venv and pip install -e `".[windows]` before launching."
+    Write-Warning "No .venv yet at $Python - create the venv and pip install -e '.[windows]' before launching."
 }
 
 $Desktop = [Environment]::GetFolderPath("Desktop")
