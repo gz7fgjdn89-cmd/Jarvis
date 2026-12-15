@@ -32,7 +32,7 @@ pip install -e ".[dev,windows]"
 jarvis install-shortcut
 ```
 
-Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell needed).
+Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell needed). Legacy PS1 also works: `powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1`.
 
 **Every day:** double-click **JARVIS** on the Desktop. Tap **↻** in the HUD to pull `main` + reinstall `.[windows]` (asks before touching a dirty tree).
 
