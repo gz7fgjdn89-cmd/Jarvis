@@ -231,15 +231,13 @@ class SpeechIO:
             import speech_recognition as sr
         except ImportError as exc:
             return self._stt_stub(
-                f"SpeechRecognition not installed ({exc}); "
-                "pip install -e \".[speech]\" or type in the HUD"
+                "SpeechRecognition missing — run: pip install -e \".[windows]\" "
+                f"(or .[speech]), then restart the HUD. ({exc})"
             )
 
-        audio = self._record_audio(sr, timeout=timeout, phrase_limit=phrase_limit)
+        audio, err = self._record_audio(sr, timeout=timeout, phrase_limit=phrase_limit)
         if audio is None:
-            return self._stt_stub(
-                "No mic backend (install sounddevice or PyAudio) — type instead"
-            )
+            return self._stt_stub(err or self._mic_missing_message())
 
         try:
             text = sr.Recognizer().recognize_google(audio)
@@ -253,47 +251,84 @@ class SpeechIO:
                 "message": f"Could not recognize speech: {exc}",
             }
 
+    @staticmethod
+    def _mic_missing_message() -> str:
+        return (
+            "No mic backend — sounddevice is not installed. "
+            'From the Jarvis folder run: pip install -e ".[windows]" '
+            "then restart the HUD (Desktop icon or jarvis ui). Or type instead."
+        )
+
     def _record_audio(
         self, sr: Any, *, timeout: float, phrase_limit: float
-    ) -> Any | None:
-        # Prefer sounddevice (reliable wheels on Windows)
+    ) -> tuple[Any | None, str | None]:
+        """
+        Prefer sounddevice (reliable wheels on Windows); fall back to PyAudio mic.
+        Returns (audio, error_message). error_message is set when audio is None.
+        """
+        sd_import_error: Exception | None = None
+        sd_runtime_error: Exception | None = None
+
         try:
             import io
             import wave
 
             import sounddevice as sd
-
-            sample_rate = 16_000
-            # Fixed-length capture (no VAD yet); keep short for HUD mic button UX.
-            seconds = max(1.0, min(float(phrase_limit), float(timeout) + 2.0))
-            log.info("STT recording via sounddevice (%.1fs)", seconds)
-            frames = int(sample_rate * seconds)
-            recording = sd.rec(
-                frames, samplerate=sample_rate, channels=1, dtype="int16"
-            )
-            sd.wait()
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(sample_rate)
-                wf.writeframes(recording.tobytes())
-            buf.seek(0)
-            with sr.AudioFile(buf) as source:
-                return sr.Recognizer().record(source)
-        except Exception as exc:
-            log.info("sounddevice STT path unavailable (%s); trying PyAudio mic", exc)
+        except ImportError as exc:
+            sd_import_error = exc
+            log.info("sounddevice not installed (%s); trying PyAudio mic", exc)
+        else:
+            try:
+                sample_rate = 16_000
+                # Fixed-length capture (no VAD yet); keep short for HUD mic button UX.
+                seconds = max(1.0, min(float(phrase_limit), float(timeout) + 2.0))
+                log.info("STT recording via sounddevice (%.1fs)", seconds)
+                frames = int(sample_rate * seconds)
+                recording = sd.rec(
+                    frames, samplerate=sample_rate, channels=1, dtype="int16"
+                )
+                sd.wait()
+                buf = io.BytesIO()
+                with wave.open(buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sample_rate)
+                    wf.writeframes(recording.tobytes())
+                buf.seek(0)
+                with sr.AudioFile(buf) as source:
+                    return sr.Recognizer().record(source), None
+            except Exception as exc:
+                sd_runtime_error = exc
+                log.info(
+                    "sounddevice record failed (%s); trying PyAudio mic", exc
+                )
 
         try:
             recognizer = sr.Recognizer()
             with sr.Microphone() as source:
                 recognizer.adjust_for_ambient_noise(source, duration=0.3)
-                return recognizer.listen(
-                    source, timeout=timeout, phrase_time_limit=phrase_limit
+                return (
+                    recognizer.listen(
+                        source, timeout=timeout, phrase_time_limit=phrase_limit
+                    ),
+                    None,
                 )
         except Exception as exc:
             log.info("PyAudio mic STT unavailable (%s)", exc)
-            return None
+
+        if sd_import_error is not None:
+            return None, self._mic_missing_message()
+        if sd_runtime_error is not None:
+            return (
+                None,
+                "Mic open failed — check Windows microphone permission for Python, "
+                f"then try again. ({sd_runtime_error})",
+            )
+        return (
+            None,
+            "No mic backend — install sounddevice via pip install -e \".[windows]\" "
+            "or PyAudio, grant mic permission, then restart the HUD. Or type instead.",
+        )
 
     @staticmethod
     def _stt_stub(message: str) -> dict[str, Any]:

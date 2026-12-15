@@ -12,7 +12,19 @@
     />
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
+  <body class="booting">
+    <div id="boot-overlay" class="boot-overlay" aria-live="polite" aria-busy="true">
+      <div class="boot-reactor" aria-hidden="true">
+        <span class="boot-ring boot-ring-a"></span>
+        <span class="boot-ring boot-ring-b"></span>
+        <span class="boot-ring boot-ring-c"></span>
+        <span class="boot-core"></span>
+      </div>
+      <p class="boot-brand">JARVIS</p>
+      <p id="boot-line" class="boot-line">Initializing systems…</p>
+      <div class="boot-bar" aria-hidden="true"><span class="boot-bar-fill"></span></div>
+    </div>
+
     <div id="app-chip" title="Click to expand">
       <span class="chip-dot" aria-hidden="true"></span>
       <span id="chip-status" class="chip-text">Idle</span>

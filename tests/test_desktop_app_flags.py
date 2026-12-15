@@ -27,3 +27,18 @@ def test_launcher_bat_logs_and_prefers_pythonw():
     assert "pythonw.exe" in text
     assert "jarvis-launch.log" in text
     assert "Git\\cmd" in text
+    assert "jarvis.desktop.deps" in text
+
+
+def test_boot_overlay_markup_and_guards():
+    root = Path(__file__).resolve().parents[1] / "src" / "jarvis" / "desktop" / "ui"
+    html = (root / "index.html").read_text(encoding="utf-8")
+    css = (root / "styles.css").read_text(encoding="utf-8")
+    js = (root / "app.js").read_text(encoding="utf-8")
+    assert 'id="boot-overlay"' in html
+    assert 'class="booting"' in html
+    assert "boot-reactor" in css
+    assert "body.booting" in css
+    assert "requireInteractive" in js
+    assert "BOOT_MIN_MS" in js
+    assert "finishBootOverlay" in js

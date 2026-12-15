@@ -36,6 +36,15 @@ if exist "%PYW%" (
 )
 
 echo [%DATE% %TIME%] using %RUNNER%>> "%LAUNCH_LOG%"
+
+rem Ensure sounddevice + SpeechRecognition after a plain git pull (no HUD Update).
+rem Uses console python.exe so pip output lands in the launch log.
+echo [%DATE% %TIME%] ensure speech deps>> "%LAUNCH_LOG%"
+"%PY%" -m jarvis.desktop.deps >> "%LAUNCH_LOG%" 2>&1
+if not "%ERRORLEVEL%"=="0" (
+  echo [%DATE% %TIME%] speech deps ensure failed - HUD will still open; mic may stub>> "%LAUNCH_LOG%"
+)
+
 "%RUNNER%" -m jarvis.cli ui >> "%LAUNCH_LOG%" 2>&1
 set "EC=%ERRORLEVEL%"
 echo [%DATE% %TIME%] exit code %EC%>> "%LAUNCH_LOG%"
