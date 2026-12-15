@@ -47,3 +47,41 @@ def test_speak_and_listen_return_to_idle():
     assert bridge.get_status() == "Idle"
     assert bridge.listen()["stub"] is True
     assert bridge.get_status() == "Idle"
+
+
+def test_apply_updates_asks_before_dirty(monkeypatch):
+    bridge = JarvisBridge(window=None)
+
+    def fake_apply(**kwargs):
+        assert kwargs.get("confirm_dirty") is False
+        return {
+            "ok": False,
+            "behind": True,
+            "dirty": True,
+            "needs_confirm": True,
+            "updated": False,
+            "message": "Local changes present — confirm before updating.",
+        }
+
+    monkeypatch.setattr("jarvis.desktop.bridge.apply_updates", fake_apply)
+    result = bridge.apply_updates(confirm_dirty=False)
+    assert result["needs_confirm"] is True
+    assert result["restarting"] is False
+    assert bridge.get_status() == "Confirm update"
+
+
+def test_on_launch_update_check_can_skip(monkeypatch):
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["desktop"] = {"check_updates_on_launch": False}
+    result = bridge.on_launch_update_check()
+    assert result["skipped"] is True
+
+
+def test_shortcut_paths_exist():
+    from jarvis.desktop.shortcut import launcher_paths
+
+    paths = launcher_paths()
+    assert paths["bat"].exists()
+    assert paths["vbs"].exists()
+    assert paths["ico"].exists()
+    assert paths["install_ps1"].exists()

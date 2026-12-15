@@ -23,16 +23,24 @@ Expected: stub PNG under `out/captures/`, local + outsource route logs, dry-run 
 
 Stack: **pywebview + HTML/CSS HUD** talking to the existing Python `jarvis` package (no separate Electron/Node app).
 
+**First time (once):**
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -e ".[dev,windows]"
-# Optional: configs\capture.yaml → provider: mss, default_target: window, title_contains: "Notepad"
-jarvis ui
-jarvis speak "Good evening, sir."
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1
 ```
 
-- Always-on-top cyan HUD; collapse → status chip (`Watching «…»…` / `Speaking…` / `Listening…`).
+**Every day:** double-click **JARVIS** on the Desktop. Tap **↻** in the HUD to pull `main` + reinstall `.[windows]` (asks before touching a dirty tree).
+
+```powershell
+jarvis ui
+jarvis speak "Good evening, sir."
+jarvis update --check-only
+```
+
+- Always-on-top cyan HUD; collapse → status chip (`Watching «…»…` / `Speaking…` / `Listening…` / update chips).
 - **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 - **Capture:** stub by default; `mss` full desktop; Windows HWND PrintWindow for one background window.
@@ -41,7 +49,7 @@ See `docs/desktop.md`.
 
 ## Layout
 
-See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`). UI: `src/jarvis/desktop/`.
+See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`, `desktop.yaml`). UI: `src/jarvis/desktop/`. Launchers: `scripts/windows/`.
 
 ## Safety
 

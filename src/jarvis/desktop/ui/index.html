@@ -25,10 +25,21 @@
           <h1>JARVIS</h1>
           <p id="status-line" class="status-line">Idle</p>
         </div>
+        <button id="btn-update" class="icon-btn" type="button" title="Check / apply GitHub updates">
+          ↻
+        </button>
         <button id="btn-collapse" class="icon-btn" type="button" title="Collapse to status chip">
           ▢
         </button>
       </header>
+
+      <div id="update-confirm" class="update-confirm" hidden>
+        <p id="update-confirm-msg">Local changes present. Update anyway?</p>
+        <div class="update-confirm-actions">
+          <button id="btn-update-cancel" type="button">Cancel</button>
+          <button id="btn-update-yes" type="button">Update anyway</button>
+        </div>
+      </div>
 
       <div class="hud-scan" aria-hidden="true"></div>
 
