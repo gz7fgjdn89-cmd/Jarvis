@@ -19,7 +19,13 @@ pip install -e ".[dev,windows]"
 jarvis install-shortcut
 ```
 
-Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell).
+Or double-click `scripts\windows\install-desktop-shortcut.vbs` (no PowerShell). Legacy:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-shortcut.ps1
+```
+
+(PS1 uses WScript.Shell COM directly and verifies `JARVIS.lnk` exists — it does not trust `wscript` exit codes.)
 
 For real screen grabs day-to-day, edit `configs\capture.yaml`:
 
