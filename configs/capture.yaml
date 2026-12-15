@@ -1,10 +1,25 @@
 mode: on_demand  # on_demand | watch (watch stays local-only)
-provider: stub  # stub | mss | portal
-default_roi: full  # full | active_window | region
+provider: stub  # stub | mss | portal | windows_graphics_capture
+# Target modes (Phase 1):
+#   full              — entire desktop / primary monitor
+#   window            — specific window (can be in background while user works elsewhere)
+#   active_window     — currently focused window
+#   region            — explicit pixel ROI
+default_target: full  # full | window | active_window | region
 downsample_max_width: 1280
 save_captures: false
 output_dir: out/captures
-# Continuous watch (if enabled later): never upload every frame to cloud
+
+# When default_target is window (or watch.target is window):
+window:
+  # Prefer stable title match; hwnd filled at runtime once resolved on Windows
+  title_contains: ""
+  hwnd: null
+  # true = capture that window even when it is not foreground
+  allow_background: true
+
+# Continuous watch: never upload every frame to cloud
 watch:
   interval_ms: 1500
   local_only: true
+  target: window  # full | window — background window watch is a Phase 1 requirement

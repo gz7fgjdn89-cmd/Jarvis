@@ -5,7 +5,7 @@ import logging
 import sys
 
 from jarvis.arm.sim import SimulatedArm
-from jarvis.capture.screen import build_capture_provider
+from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
 from jarvis.core.types import SkillCommand, SkillName
 from jarvis.routing.policy import RoutingOrchestrator
@@ -24,12 +24,18 @@ def cmd_smoke(_: argparse.Namespace) -> int:
     audit = AuditLog()
 
     capture = build_capture_provider(cfgs["capture"])
-    packet = capture.capture()
+    target = target_from_config(cfgs["capture"])
+    packet = capture.capture(target)
     audit.record(
         "capture",
-        {"source": packet.source, "path": str(packet.image_path), "note": packet.note},
+        {
+            "source": packet.source,
+            "path": str(packet.image_path),
+            "note": packet.note,
+            "target_mode": target.mode,
+        },
     )
-    print(f"capture: {packet.source} -> {packet.image_path}")
+    print(f"capture: {packet.source} -> {packet.image_path} (target={target.mode})")
 
     router = RoutingOrchestrator(cfgs["routing"])
     local_decision = router.decide(packet, workflow_id="describe")
@@ -70,14 +76,16 @@ def cmd_smoke(_: argparse.Namespace) -> int:
 
 def cmd_capture(_: argparse.Namespace) -> int:
     cfgs = load_configs()
-    packet = build_capture_provider(cfgs["capture"]).capture()
+    target = target_from_config(cfgs["capture"])
+    packet = build_capture_provider(cfgs["capture"]).capture(target)
     print(packet)
     return 0
 
 
 def cmd_route(args: argparse.Namespace) -> int:
     cfgs = load_configs()
-    packet = build_capture_provider(cfgs["capture"]).capture()
+    target = target_from_config(cfgs["capture"])
+    packet = build_capture_provider(cfgs["capture"]).capture(target)
     decision = RoutingOrchestrator(cfgs["routing"]).decide(packet, workflow_id=args.workflow)
     print(decision)
     return 0
