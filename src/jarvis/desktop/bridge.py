@@ -9,7 +9,12 @@ from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
 from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.automation import DesktopAutomation
-from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
+from jarvis.desktop.intent import (
+    DesktopIntent,
+    is_cancel_utterance,
+    is_confirm_utterance,
+    parse_desktop_intent,
+)
 from jarvis.desktop.speech import SpeechIO
 from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
@@ -74,6 +79,14 @@ class JarvisBridge:
 
     def _desktop_automation(self) -> DesktopAutomation:
         return DesktopAutomation(self._cfgs.get("safety"))
+
+    def _reload_safety_cfg(self) -> None:
+        """Pick up configs/safety.yaml edits (e.g. dry_run flip) without HUD restart."""
+        try:
+            fresh = load_configs()
+            self._cfgs["safety"] = fresh.get("safety") or {}
+        except Exception as exc:
+            log.warning("reload safety.yaml failed: %s", exc)
 
     def bind_window(self, window: Any) -> None:
         self.window = window
@@ -320,8 +333,9 @@ class JarvisBridge:
                 "ok": True,
                 "reply": (
                     f"{result.message}\n"
-                    "Tap Confirm to send live keyboard/mouse input "
-                    "(never elevates privileges). Cancel to abort."
+                    "Tap Confirm or type confirm/yes/approve to send live "
+                    "keyboard/mouse input (never elevates privileges). "
+                    "Cancel / type cancel to abort."
                 ),
                 "status": self.status.text,
                 "lane": "desktop",
@@ -334,17 +348,35 @@ class JarvisBridge:
                 "action_summary": intent.summary(),
             }
 
+        # Hold dry-run success so chat confirm can promote to live (or ask
+        # to flip dry_run). Do not clear pending and fall through to describe.
+        if result.ok and result.dry_run:
+            self._pending_desktop = intent
+            self.status.set("Confirm action")
+            note = (
+                "\n(dry-run — set configs/safety.yaml desktop.dry_run: false, "
+                "then type confirm/yes/approve or tap Confirm for live input)"
+            )
+            return {
+                "ok": True,
+                "reply": f"{result.message}{note}",
+                "status": self.status.text,
+                "lane": "desktop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": True,
+                "needs_confirm": True,
+                "dry_run": True,
+                "detail": result.detail,
+                "action_summary": intent.summary(),
+            }
+
         self._pending_desktop = None
         self.status.set("Idle")
-        note = ""
-        if result.dry_run and result.ok:
-            note = (
-                "\n(dry-run — set configs/safety.yaml desktop.dry_run: false "
-                "for live input; confirm still required by default)"
-            )
         return {
             "ok": result.ok,
-            "reply": f"{result.message}{note}",
+            "reply": result.message,
             "status": self.status.text,
             "lane": "desktop",
             "capture": None,
@@ -358,7 +390,7 @@ class JarvisBridge:
         }
 
     def confirm_desktop_action(self, confirm: bool = False) -> dict[str, Any]:
-        """HUD Confirm/Cancel for a pending live desktop action."""
+        """HUD Confirm/Cancel or chat confirm/yes/approve for a pending action."""
         pending = self._pending_desktop
         if pending is None:
             self.status.set("Idle")
@@ -366,6 +398,10 @@ class JarvisBridge:
                 "ok": False,
                 "reply": "No desktop action waiting for confirmation.",
                 "status": "Idle",
+                "lane": "desktop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
                 "needs_confirm": False,
                 "desktop_action": True,
             }
@@ -376,9 +412,35 @@ class JarvisBridge:
                 "ok": True,
                 "reply": f"Cancelled: {pending.summary()}",
                 "status": "Idle",
+                "lane": "desktop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
                 "needs_confirm": False,
                 "desktop_action": True,
                 "cancelled": True,
+            }
+        # Reload safety so a mid-session dry_run: false edit is honored.
+        self._reload_safety_cfg()
+        auto = self._desktop_automation()
+        if auto.dry_run:
+            self.status.set("Confirm action")
+            return {
+                "ok": True,
+                "reply": (
+                    f"Still dry-run — set configs/safety.yaml "
+                    f"desktop.dry_run: false, then confirm again for: "
+                    f"{pending.summary()}"
+                ),
+                "status": self.status.text,
+                "lane": "desktop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": True,
+                "needs_confirm": True,
+                "dry_run": True,
+                "action_summary": pending.summary(),
             }
         return self._run_desktop_turn(pending, confirmed=True)
 
@@ -405,6 +467,13 @@ class JarvisBridge:
 
     def _run_smoke_turn_inner(self, user_text: str = "") -> dict[str, Any]:
         user_text = (user_text or "").strip()
+
+        # confirm/yes/approve must never fall through to describe/VLM.
+        if is_confirm_utterance(user_text):
+            return self.confirm_desktop_action(confirm=True)
+        if is_cancel_utterance(user_text):
+            return self.confirm_desktop_action(confirm=False)
+
         desktop_intent = parse_desktop_intent(user_text)
         if desktop_intent is not None:
             return self._run_desktop_turn(desktop_intent, confirmed=False)

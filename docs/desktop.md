@@ -115,8 +115,9 @@ Jarvis can drive the focused Windows desktop with **pyautogui** (keyboard/mouse)
 
 **Safety (defaults in `configs/safety.yaml` → `desktop:`):**
 
-- `dry_run: true` — logs the plan, does **not** move the mouse/keyboard (CI and first-run safe).
+- `dry_run: true` — logs the plan, does **not** move the mouse/keyboard (CI and first-run safe). The dry-run action stays **pending**.
 - `require_confirm: true` — when you set `dry_run: false`, the HUD shows **Confirm / Cancel** before live input.
+- Type **`confirm` / `yes` / `approve`** (or tap Confirm) to run the pending action — never routes to describe/VLM. While still dry-run, Jarvis asks you to set `desktop.dry_run: false` first. Type **`cancel`** to drop the pending action.
 - Never escalates privileges (no Win/UAC/`runas` hotkeys). pyautogui **FAILSAFE** stays on (fling mouse to a screen corner to abort).
 
 ```powershell
@@ -125,7 +126,7 @@ jarvis desktop "search for cats"
 jarvis desktop --action click --x 100 --y 200
 ```
 
-Live input: set `desktop.dry_run: false`, reinstall `pip install -e ".[windows]"` (includes pyautogui), then Confirm in the HUD (or `jarvis desktop … --confirm`).
+Live input: set `desktop.dry_run: false`, reinstall `pip install -e ".[windows]"` (includes pyautogui), then Confirm in the HUD / type `confirm` (or `jarvis desktop … --confirm`).
 
 ## Screen ask (describe what’s on screen)
 

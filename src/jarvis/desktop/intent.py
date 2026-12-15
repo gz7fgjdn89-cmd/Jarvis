@@ -71,6 +71,28 @@ _BROWSER_ALIASES = {
     "brave": "Brave",
 }
 
+# Whole-utterance confirm / cancel — never route these to describe/VLM.
+_CONFIRM_UTTERANCE = re.compile(
+    r"^(?:confirm|yes|y|approve|ok|okay|go\s+ahead|do\s+it|proceed)[.!]?$",
+    re.I,
+)
+_CANCEL_UTTERANCE = re.compile(
+    r"^(?:cancel|no|n|abort|never\s*mind|stop)[.!]?$",
+    re.I,
+)
+
+
+def is_confirm_utterance(user_text: str) -> bool:
+    """True when the chat turn is only a confirm/yes/approve (not describe)."""
+    text = (user_text or "").strip()
+    return bool(text) and _CONFIRM_UTTERANCE.match(text) is not None
+
+
+def is_cancel_utterance(user_text: str) -> bool:
+    """True when the chat turn is only cancel/no/abort."""
+    text = (user_text or "").strip()
+    return bool(text) and _CANCEL_UTTERANCE.match(text) is not None
+
 
 def _normalize_window(raw: str | None) -> str | None:
     if raw is None:
