@@ -11,6 +11,7 @@ from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.speech import SpeechIO
 from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
+from jarvis.routing.describe import truncate_screen_describe
 from jarvis.routing.policy import RoutingOrchestrator
 
 log = logging.getLogger(__name__)
@@ -339,14 +340,17 @@ class JarvisBridge:
         decision = router.decide(packet, workflow_id="describe")
 
         reply_bits: list[str] = []
-        if user_text:
-            reply_bits.append(f"You said: {user_text}")
         # Prefer the model description first for screen asks; keep lane meta after.
         description = (decision.summary or decision.reason or "").strip()
+        if screen_ask and description:
+            # HUD tray/TTS: short bullets only (detail mode later).
+            description = truncate_screen_describe(description)
         if description:
             reply_bits.append(description)
+        if not screen_ask and user_text:
+            reply_bits.append(f"You said: {user_text}")
         reply_bits.append(f"Lane: {decision.lane} · {decision.workflow_id}")
-        if packet.image_path:
+        if packet.image_path and not screen_ask:
             reply_bits.append(f"Capture: {packet.image_path.name} ({packet.source})")
         if packet.source == "stub" and screen_ask:
             reply_bits.append(
@@ -358,7 +362,10 @@ class JarvisBridge:
         if any(k in lowered for k in ("grok", "3d", "hard", "outsource")):
             self.status.set("Talking to Grok…")
             out = router.decide(packet, workflow_id="image_to_3d")
-            reply_bits.append(f"Outsource ({out.lane}): {out.summary}")
+            out_summary = (out.summary or "").strip()
+            if screen_ask and out_summary:
+                out_summary = truncate_screen_describe(out_summary)
+            reply_bits.append(f"Outsource ({out.lane}): {out_summary}")
 
         reply = "\n".join(reply_bits)
         self.status.set("Idle")
@@ -391,6 +398,8 @@ class JarvisBridge:
             job,
             on_done=lambda result: self._push_js("jarvisOnTurn", result),
             coalesce_key="turn",
+            # Never start capture/VLM on top of an in-flight Update.
+            reject_if_kinds=("update",),
         )
         if not accepted.get("accepted"):
             return {

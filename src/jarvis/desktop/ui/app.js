@@ -23,10 +23,13 @@ let bootStarted = false;
 let bootInteractive = false;
 let bootAnimDone = false;
 let bootBridgeDone = false;
+let analyzingAnnounced = false;
 let pendingTurnText = null;
 let turnUnlockTimer = null;
+let bootPollTimer = null;
 const CLICK_DEBOUNCE_MS = 280;
 const BOOT_MIN_MS = 2200;
+const BOOT_MAX_MS = 8000;
 let lastSendAt = 0;
 let lastUpdateAt = 0;
 let lastMicAt = 0;
@@ -44,21 +47,40 @@ function setBootLine(text) {
   if (bootLine) bootLine.textContent = text;
 }
 
-function finishBootOverlay() {
+function focusComposer() {
+  try {
+    if (inputEl && typeof inputEl.focus === "function") {
+      inputEl.focus({ preventScroll: true });
+    }
+  } catch (e) {
+    try {
+      inputEl.focus();
+    } catch (e2) {
+      /* ignore */
+    }
+  }
+}
+
+function finishBootOverlay(force) {
   if (bootInteractive) return;
-  if (!bootAnimDone || !bootBridgeDone) return;
+  if (!force && (!bootAnimDone || !bootBridgeDone)) return;
   bootInteractive = true;
+  bootAnimDone = true;
+  bootBridgeDone = true;
+  if (bootPollTimer) {
+    clearInterval(bootPollTimer);
+    bootPollTimer = null;
+  }
   setBootLine("Systems online");
   if (bootOverlay) {
     bootOverlay.classList.add("boot-done");
     bootOverlay.setAttribute("aria-busy", "false");
   }
   document.body.classList.remove("booting");
-  try {
-    inputEl.focus();
-  } catch (e) {
-    /* ignore */
-  }
+  // WebView2 from hidden .vbs often needs staggered focus after overlay fade.
+  focusComposer();
+  setTimeout(focusComposer, 120);
+  setTimeout(focusComposer, 450);
 }
 
 function startBootSequence() {
@@ -74,17 +96,29 @@ function startBootSequence() {
       clearInterval(tick);
     }
   }, 520);
-  const remain = () => Math.max(0, BOOT_MIN_MS - (Date.now() - t0));
+  const animDelay = Math.max(BOOT_MIN_MS, 1);
   setTimeout(() => {
     bootAnimDone = true;
-    finishBootOverlay();
-  }, remain() || BOOT_MIN_MS);
+    finishBootOverlay(false);
+  }, animDelay);
+  // Absolute failsafe: never leave the HUD non-interactive after open.
+  setTimeout(() => {
+    if (!bootInteractive) {
+      setBootLine("Systems online");
+      finishBootOverlay(true);
+    }
+  }, BOOT_MAX_MS);
 }
 
 /** Guard: ignore HUD actions until boot overlay dismisses (proof of life). */
 function requireInteractive() {
   return bootInteractive;
 }
+
+/** Force-unlock for Python retries / stuck bridge races. */
+window.jarvisForceInteractive = function jarvisForceInteractive() {
+  finishBootOverlay(true);
+};
 
 startBootSequence();
 
@@ -114,7 +148,18 @@ function setUpdateDisabled(disabled) {
 }
 
 window.jarvisOnStatus = function jarvisOnStatus(text) {
-  setStatus(text);
+  const t = text || "Idle";
+  setStatus(t);
+  // Screen describe path: mirror Analyzing… into chat + brief TTS cue.
+  if (t === "Analyzing…" && !analyzingAnnounced) {
+    analyzingAnnounced = true;
+    addMessage("jarvis", "Analyzing…");
+    speakSafe("Analyzing.");
+  }
+  if (t === "Idle" || t === "Watching…" || (t && t.indexOf("Watching") === 0)) {
+    // Allow a fresh Analyzing… announcement on the next turn.
+    if (t === "Idle") analyzingAnnounced = false;
+  }
 };
 
 function addMessage(role, text) {
@@ -152,16 +197,23 @@ async function waitApi(timeoutMs = 12000) {
 function speakLineFromReply(reply) {
   const lines = String(reply || "")
     .split("\n")
-    .filter(Boolean);
-  return (
-    lines.find(
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .filter(
       (l) =>
         !l.startsWith("You said:") &&
         !l.startsWith("Lane:") &&
         !l.startsWith("Capture:") &&
-        !l.startsWith("Note:")
-    ) || lines.slice(0, 2).join(". ")
-  );
+        !l.startsWith("Note:") &&
+        l !== "Analyzing…"
+    );
+  if (!lines.length) return "";
+  // Speak a few short bullets, not a monologue.
+  return lines
+    .slice(0, 4)
+    .map((l) => l.replace(/^[-*•]\s*/, ""))
+    .join(". ")
+    .slice(0, 400);
 }
 
 async function speakSafe(text) {
@@ -190,6 +242,7 @@ function finishTurn(result) {
   const queued = pendingTurnText;
   pendingTurnText = null;
   turnBusy = false;
+  analyzingAnnounced = false;
   setTurnControlsDisabled(updateBusy);
   if (result) {
     if (result.status) setStatus(result.status);
@@ -211,14 +264,9 @@ function finishTurn(result) {
 
 window.jarvisBridgeReady = function jarvisBridgeReady() {
   bridgeReady = true;
-  const input = document.getElementById("input");
-  if (input) {
-    try {
-      input.focus();
-    } catch (e) {
-      /* ignore */
-    }
-  }
+  // Kick boot if pywebviewready was missed (common under http_server + VBS).
+  bootHud();
+  focusComposer();
 };
 
 window.jarvisOnTurn = function jarvisOnTurn(result) {
@@ -340,6 +388,7 @@ async function sendTurn(text, opts) {
     return;
   }
   turnBusy = true;
+  analyzingAnnounced = false;
   if (text && !fromQueue) addMessage("user", text);
   if (text && fromQueue) addMessage("user", text);
   setTurnControlsDisabled(true);
@@ -560,12 +609,12 @@ btnUpdateYes.addEventListener("click", () => {
 async function bootHud() {
   if (bootStarted) return;
   bootStarted = true;
-  const bridge = await waitApi();
+  const bridge = await waitApi(15000);
   if (!bridge) {
     bootStarted = false;
     // Still release overlay so the offline message is reachable.
     bootBridgeDone = true;
-    finishBootOverlay();
+    finishBootOverlay(true);
     addMessage(
       "jarvis",
       "Bridge not ready. Close and re-open via the Desktop JARVIS icon. If it keeps failing, check out\\jarvis-ui.log."
@@ -583,7 +632,8 @@ async function bootHud() {
     "Online. Ask “what's on screen?” for a real capture + local VLM (Vulkan) or clear outsource note.\nTap ↻ to update from GitHub."
   );
   bootBridgeDone = true;
-  finishBootOverlay();
+  finishBootOverlay(false);
+  focusComposer();
   try {
     if (typeof bridge.on_launch_update_check_async === "function") {
       await bridge.on_launch_update_check_async();
@@ -600,17 +650,23 @@ window.addEventListener("pywebviewready", () => {
   bootHud();
 });
 
-// Also boot if the event already fired / late script load under http_server.
-setTimeout(() => {
-  if (!bridgeReady && api()) {
+// Poll for late js_api under http_server — a single 400ms shot was flaky from .vbs.
+bootPollTimer = setInterval(() => {
+  if (bootInteractive) {
+    clearInterval(bootPollTimer);
+    bootPollTimer = null;
+    return;
+  }
+  if (!bootStarted && api()) {
     bootHud();
   }
-}, 400);
+}, 250);
 
 // Fallback greeting if opened outside pywebview (browser preview)
 if (!window.pywebview) {
   bootBridgeDone = true;
-  finishBootOverlay();
+  bootAnimDone = true;
+  finishBootOverlay(true);
   addMessage(
     "jarvis",
     "Preview mode. Launch with `jarvis ui` for always-on-top + stub routing."

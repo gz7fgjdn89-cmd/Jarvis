@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from jarvis.core.types import ContextPacket, RouteDecision
+from jarvis.routing.describe import DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT
 from jarvis.routing.ollama_lifecycle import (
     DEFAULT_FALLBACKS,
     OllamaReady,
@@ -21,11 +22,8 @@ log = logging.getLogger(__name__)
 
 StatusFn = Callable[[str], None]
 
-DESCRIBE_PROMPT = (
-    "Describe what is visible on this screen capture in clear, concise English. "
-    "Name the main windows, apps, and any prominent text or UI. "
-    "Do not invent details you cannot see."
-)
+# Re-export for tests / callers that import from this module.
+__all__ = ["LocalVlmRouter", "DESCRIBE_PROMPT"]
 
 
 class LocalVlmRouter:
@@ -185,15 +183,21 @@ class LocalVlmRouter:
             path = self._require_image(packet)
             self._set_status("Analyzing…")
             b64 = image_to_base64(path)
+            prompt = (
+                DESCRIBE_PROMPT
+                if workflow_id == "describe"
+                else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}"
+            )
             payload = {
                 "model": model,
                 "stream": False,
+                "options": {
+                    "num_predict": int(self.cfg.get("max_tokens", DESCRIBE_MAX_TOKENS)),
+                },
                 "messages": [
                     {
                         "role": "user",
-                        "content": DESCRIBE_PROMPT
-                        if workflow_id == "describe"
-                        else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}",
+                        "content": prompt,
                         "images": [b64],
                     }
                 ],
@@ -233,18 +237,21 @@ class LocalVlmRouter:
             path = self._require_image(packet)
             self._set_status("Analyzing…")
             data_url = image_data_url(path)
+            prompt = (
+                DESCRIBE_PROMPT
+                if workflow_id == "describe"
+                else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}"
+            )
             payload = {
                 "model": self.model,
-                "max_tokens": int(self.cfg.get("max_tokens", 512)),
+                "max_tokens": int(self.cfg.get("max_tokens", DESCRIBE_MAX_TOKENS)),
                 "messages": [
                     {
                         "role": "user",
                         "content": [
                             {
                                 "type": "text",
-                                "text": DESCRIBE_PROMPT
-                                if workflow_id == "describe"
-                                else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}",
+                                "text": prompt,
                             },
                             {"type": "image_url", "image_url": {"url": data_url}},
                         ],
