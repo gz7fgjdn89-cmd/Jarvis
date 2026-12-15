@@ -1,4 +1,4 @@
-from jarvis.desktop.bridge import JarvisBridge, _watching_label
+from jarvis.desktop.bridge import JarvisBridge, _watching_label, is_screen_ask
 from jarvis.desktop.status import StatusBus
 
 
@@ -6,23 +6,73 @@ def test_status_bus():
     bus = StatusBus()
     seen: list[str] = []
     bus.on_change(seen.append)
-    bus.set("Watching desktop…")
-    assert bus.text == "Watching desktop…"
-    assert seen[-1] == "Watching desktop…"
+    bus.set("Watching…")
+    assert bus.text == "Watching…"
+    assert seen[-1] == "Watching…"
 
 
 def test_watching_label_window_and_desktop():
-    assert _watching_label("full", None) == "Watching desktop…"
+    assert _watching_label("full", None) == "Watching…"
     assert "Notepad" in _watching_label("window", "Notepad")
 
 
-def test_smoke_turn_updates_status_and_routes():
+def test_is_screen_ask():
+    assert is_screen_ask("") is True
+    assert is_screen_ask("what's on screen?") is True
+    assert is_screen_ask("describe this") is True
+    assert is_screen_ask("hello jarvis") is False
+
+
+def test_smoke_turn_updates_status_and_routes(monkeypatch):
+    # Keep this unit test offline: no VLM probe / escalation.
+    monkeypatch.setattr(
+        "jarvis.routing.local_vlm.probe_url",
+        lambda *_a, **_k: False,
+    )
     bridge = JarvisBridge(window=None)
-    result = bridge.run_smoke_turn("watch desktop")
+    # Force stub local for deterministic lane in CI
+    bridge._cfgs["routing"] = {
+        **(bridge._cfgs.get("routing") or {}),
+        "local": {"provider": "stub", "vlm_model": "qwen3-vl:4b"},
+        "escalate_on_low_confidence": False,
+    }
+    bridge._cfgs["capture"] = {**(bridge._cfgs.get("capture") or {}), "provider": "stub"}
+    result = bridge.run_smoke_turn("hello")
     assert result["ok"] is True
     assert result["lane"] == "local"
     assert "Lane:" in result["reply"]
     assert bridge.get_status() == "Idle"
+
+
+def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
+    seen: dict[str, str] = {}
+
+    class FakeRouter:
+        def __init__(self, cfg):
+            seen["local_provider"] = str((cfg.get("local") or {}).get("provider"))
+
+        def decide(self, packet, workflow_id="describe"):
+            from jarvis.core.types import RouteDecision
+
+            return RouteDecision(
+                lane="local",
+                workflow_id=workflow_id,
+                reason="test",
+                confidence=0.9,
+                summary="test description",
+            )
+
+    monkeypatch.setattr("jarvis.desktop.bridge.RoutingOrchestrator", FakeRouter)
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["capture"] = {"provider": "stub", "default_target": "full", "output_dir": "out/captures"}
+    bridge._cfgs["routing"] = {
+        "local": {"provider": "stub"},
+        "escalate_on_low_confidence": False,
+    }
+    result = bridge.run_smoke_turn("what's on screen?")
+    assert result["ok"] is True
+    assert result["screen_ask"] is True
+    assert seen["local_provider"] == "auto"
 
 
 def test_smoke_turn_grok_keyword_triggers_outsource_note():

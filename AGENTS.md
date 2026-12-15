@@ -31,8 +31,8 @@ pytest
 
 | Lane | Module | Default |
 |------|--------|---------|
-| Local | `jarvis.routing.local_vlm` | stub (logs intended Ollama model) |
-| Grok | `jarvis.routing.grok` | stub |
+| Local | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` (Ollama / llama.cpp Vulkan) |
+| Grok | `jarvis.routing.grok` | stub; real vision needs `XAI_API_KEY` (premium chat ≠ API) |
 | Specialist | `jarvis.specialists.*` | `image_to_3d` stub |
 | Policy | `jarvis.routing.policy.RoutingOrchestrator` | local-first; force-outsource list in `configs/routing.yaml` |
 

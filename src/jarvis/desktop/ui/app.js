@@ -42,18 +42,44 @@ function addMessage(role, text) {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+let bridgeReady = false;
+
 function api() {
   return window.pywebview && window.pywebview.api;
 }
 
-async function waitApi(timeoutMs = 5000) {
+async function waitApi(timeoutMs = 8000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (api()) return api();
+    const bridge = api();
+    if (bridge) {
+      try {
+        // Prove js_api round-trip (not just that the object exists).
+        if (typeof bridge.ping === "function") {
+          await bridge.ping();
+        }
+        bridgeReady = true;
+        return bridge;
+      } catch (err) {
+        // API object present but not ready yet — keep polling.
+      }
+    }
     await new Promise((r) => setTimeout(r, 50));
   }
-  return null;
+  return api();
 }
+
+window.jarvisBridgeReady = function jarvisBridgeReady() {
+  bridgeReady = true;
+  const input = document.getElementById("input");
+  if (input) {
+    try {
+      input.focus();
+    } catch (e) {
+      /* ignore */
+    }
+  }
+};
 
 window.jarvisOnTurn = function jarvisOnTurn(result) {
   btnSend.disabled = false;
@@ -74,13 +100,18 @@ async function sendTurn(text) {
   if (text) addMessage("user", text);
   btnSend.disabled = true;
   btnMic.disabled = true;
-  setStatus("Watching desktop…");
+  setStatus("Watching…");
   try {
     // Prefer sync path so smoke works even if async evaluate_js is blocked
     const result = await bridge.run_smoke_turn(text || "");
     window.jarvisOnTurn(result);
     if (result && result.reply) {
-      await bridge.speak(result.reply.split("\n").slice(0, 2).join(". "));
+      // Speak the description, not the "You said" / lane meta lines when possible.
+      const lines = result.reply.split("\n").filter(Boolean);
+      const speakLine =
+        lines.find((l) => !l.startsWith("You said:") && !l.startsWith("Lane:") && !l.startsWith("Capture:") && !l.startsWith("Note:")) ||
+        lines.slice(0, 2).join(". ");
+      await bridge.speak(String(speakLine).slice(0, 400));
       setStatus(result.status || "Idle");
     }
   } catch (err) {
@@ -91,16 +122,18 @@ async function sendTurn(text) {
   }
 }
 
-btnSend.addEventListener("click", () => {
+function onSend() {
   const text = inputEl.value.trim();
   inputEl.value = "";
   sendTurn(text);
-});
+}
+
+btnSend.addEventListener("click", onSend);
 
 inputEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
-    btnSend.click();
+    onSend();
   }
 });
 
@@ -226,7 +259,7 @@ window.addEventListener("pywebviewready", async () => {
   setStatus(status);
   addMessage(
     "jarvis",
-    "Online. British TTS + window capture when configured.\nTry: “watch desktop” or “ask grok about this” — or tap ↻ to update from GitHub."
+    "Online. Ask “what's on screen?” for a real capture + local VLM (Vulkan) or clear outsource note.\nTap ↻ to update from GitHub."
   );
   try {
     const launch = await bridge.on_launch_update_check();

@@ -9,18 +9,24 @@ force_outsource_workflows:
   - grok_tools
 
 local:
-  provider: stub  # stub | ollama | llama_cpp
-  # Host: Windows + AMD RX 5700 (~8GB VRAM) + 16GB DDR4 — prefer Vulkan, not CUDA
+  # stub = CI/smoke. For day-to-day on the RX 5700 set auto|ollama|llama_cpp (Vulkan, not CUDA).
+  # HUD screen-asks upgrade stub → auto for that turn only.
+  provider: stub  # stub | auto | ollama | llama_cpp
   vlm_model: qwen3-vl:4b          # primary
   vlm_model_safe: qwen3-vl:2b     # tighter VRAM / watch loop
   router_model: qwen2.5:1.5b      # prefer CPU; do not load a second VLM
   # Avoid qwen3-vl:8b as default on this GPU
   ollama_host: http://127.0.0.1:11434
   llama_cpp_host: http://127.0.0.1:8080
+  timeout_sec: 120
 
 grok:
+  # stub = honest placeholder. xai = real API (needs XAI_API_KEY).
+  # Grok/X premium chat subscription is NOT an API — do not expect it without a key.
   provider: stub  # stub | xai
-  model: grok-4.7
+  model: grok-2-vision-1212
+  api_base: https://api.x.ai/v1
+  timeout_sec: 120
   # Remote MCP / tools wired later once surface is confirmed
 
 specialists:
