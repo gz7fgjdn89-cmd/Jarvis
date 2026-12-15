@@ -89,11 +89,13 @@ class LocalVlmRouter:
             f"{self.llama_cpp_host}/health"
         ):
             return self._route_llama_cpp(packet, workflow_id)
+        # Confidence above typical escalate threshold: this is an honest local
+        # answer (offline guidance), not a failed classify that needs Grok stub.
         return RouteDecision(
             lane="local",
             workflow_id=workflow_id,
             reason="no local VLM endpoint reachable",
-            confidence=0.2,
+            confidence=0.6,
             summary=(
                 "No local VLM is running. On this AMD RX 5700 host, start "
                 f"llama.cpp (Vulkan) at {self.llama_cpp_host} or Ollama Vulkan "

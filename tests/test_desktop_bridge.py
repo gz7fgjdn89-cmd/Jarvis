@@ -127,6 +127,30 @@ def test_on_launch_update_check_can_skip(monkeypatch):
     assert result["skipped"] is True
 
 
+def test_async_turn_accepts_immediately(monkeypatch):
+    bridge = JarvisBridge(window=None)
+    seen: list[dict] = []
+
+    def fake_turn(text=""):
+        return {"ok": True, "reply": "hi", "status": "Idle"}
+
+    monkeypatch.setattr(bridge, "run_smoke_turn", fake_turn)
+    # Capture evaluate path without a real window.
+    monkeypatch.setattr(bridge, "_eval_js", lambda expr: seen.append({"expr": expr}))
+    accepted = bridge.run_smoke_turn_async("hello")
+    assert accepted["accepted"] is True
+    # Give the daemon thread a moment.
+    import time
+
+    time.sleep(0.05)
+    assert seen, "expected jarvisOnTurn evaluate_js"
+
+
+def test_ping_reports_bridge_health():
+    bridge = JarvisBridge(window=None)
+    assert bridge.ping()["ok"] is True
+
+
 def test_shortcut_paths_exist():
     from jarvis.desktop.shortcut import launcher_paths
 

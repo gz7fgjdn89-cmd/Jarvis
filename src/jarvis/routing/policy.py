@@ -35,6 +35,16 @@ class RoutingOrchestrator:
             and local_decision.confidence < self.threshold
             and self.cfg.get("default_lane", "local") == "local"
         ):
+            grok_provider = str((self.cfg.get("grok") or {}).get("provider", "stub")).lower()
+            # Escalating to a stub Grok lane only replaces a useful local message
+            # with a placeholder — keep the local answer (common after PR #7 auto-VLM).
+            if grok_provider == "stub" and workflow_id not in self.force:
+                log.info(
+                    "local confidence %.2f < %.2f — skip stub Grok escalate",
+                    local_decision.confidence,
+                    self.threshold,
+                )
+                return local_decision
             log.info(
                 "local confidence %.2f < %.2f — escalating",
                 local_decision.confidence,

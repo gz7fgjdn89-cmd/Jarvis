@@ -251,11 +251,35 @@ class JarvisBridge:
         """Cheap bridge health check for the HUD (proves js_api is live)."""
         return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
+    def _eval_js(self, expression: str) -> None:
+        if self.window is None:
+            return
+        try:
+            self.window.evaluate_js(expression)
+        except Exception as exc:
+            log.debug("evaluate_js failed: %s", exc)
+
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
         One chat turn: capture → local-first vision describe (and optional outsource).
         Chip: Watching… → Analyzing… → optional Talking to Grok… → Idle.
         """
+        try:
+            return self._run_smoke_turn_inner(user_text)
+        except Exception as exc:
+            log.exception("run_smoke_turn crashed: %s", exc)
+            self.status.set("Idle")
+            return {
+                "ok": False,
+                "reply": f"Describe failed: {exc}",
+                "status": "Idle",
+                "lane": None,
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": is_screen_ask(user_text or ""),
+            }
+
+    def _run_smoke_turn_inner(self, user_text: str = "") -> dict[str, Any]:
         user_text = (user_text or "").strip()
         screen_ask = is_screen_ask(user_text)
         capture_cfg = self._capture_cfg_for_turn(screen_ask)
@@ -279,6 +303,7 @@ class JarvisBridge:
                 "lane": None,
                 "capture": None,
                 "target_mode": target.mode,
+                "screen_ask": screen_ask,
             }
 
         title_meta = None
@@ -325,18 +350,92 @@ class JarvisBridge:
             "screen_ask": screen_ask,
         }
 
-    def run_smoke_turn_async(self, user_text: str = "") -> None:
-        """Fire-and-forget for UI; result delivered via evaluate_js callback pattern."""
+    def run_smoke_turn_async(self, user_text: str = "") -> dict[str, Any]:
+        """
+        Non-blocking turn for the HUD. Returns immediately; result via jarvisOnTurn.
+        Avoids WebView2 js_api freezes during mss capture / VLM / TTS.
+        """
 
         def worker() -> None:
             result = self.run_smoke_turn(user_text)
-            if self.window is not None:
-                payload = json.dumps(result)
-                try:
-                    self.window.evaluate_js(
-                        f"window.jarvisOnTurn && window.jarvisOnTurn({payload})"
-                    )
-                except Exception as exc:
-                    log.debug("evaluate_js: %s", exc)
+            payload = json.dumps(result)
+            self._eval_js(f"window.jarvisOnTurn && window.jarvisOnTurn({payload})")
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=True, name="jarvis-turn").start()
+        return {"ok": True, "accepted": True, "status": self.status.text}
+
+    def speak_async(self, text: str) -> dict[str, Any]:
+        """Speak off the WebView2 bridge thread (edge-tts / SAPI can block)."""
+
+        def worker() -> None:
+            try:
+                self.speak(text)
+            except Exception as exc:
+                log.warning("speak_async failed: %s", exc)
+                self.status.set("Idle")
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-speak").start()
+        return {"ok": True, "accepted": True, "status": "Speaking…"}
+
+    def on_launch_update_check_async(self) -> dict[str, Any]:
+        """Non-blocking launch update check (git fetch must not freeze open)."""
+
+        def worker() -> None:
+            try:
+                result = self.on_launch_update_check()
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "skipped": False,
+                    "message": str(exc),
+                    "status": "Idle",
+                }
+            payload = json.dumps(result)
+            self._eval_js(
+                f"window.jarvisOnLaunchUpdate && window.jarvisOnLaunchUpdate({payload})"
+            )
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-launch-update").start()
+        return {"ok": True, "accepted": True, "status": self.status.text}
+
+    def check_for_updates_async(self) -> dict[str, Any]:
+        def worker() -> None:
+            try:
+                result = self.check_for_updates()
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "behind": False,
+                    "dirty": False,
+                    "needs_confirm": False,
+                    "message": str(exc),
+                    "status": "Idle",
+                }
+            payload = json.dumps(result)
+            self._eval_js(
+                f"window.jarvisOnUpdateCheck && window.jarvisOnUpdateCheck({payload})"
+            )
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-update-check").start()
+        return {"ok": True, "accepted": True, "status": "Checking updates…"}
+
+    def apply_updates_async(self, confirm_dirty: bool = False) -> dict[str, Any]:
+        def worker() -> None:
+            try:
+                result = self.apply_updates(confirm_dirty=bool(confirm_dirty))
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "updated": False,
+                    "needs_confirm": False,
+                    "message": str(exc),
+                    "status": "Idle",
+                    "restarting": False,
+                }
+            payload = json.dumps(result)
+            self._eval_js(
+                f"window.jarvisOnUpdateApply && window.jarvisOnUpdateApply({payload})"
+            )
+
+        threading.Thread(target=worker, daemon=True, name="jarvis-update-apply").start()
+        return {"ok": True, "accepted": True, "status": "Updating…"}
