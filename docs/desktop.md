@@ -70,7 +70,11 @@ Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
 3. `file://` UI made js_api flaky; long sync js_api calls (capture / VLM / `git fetch` / edge-tts) freeze or kill WebView2.
 4. Eager `pyttsx3`/SAPI init under `pythonw` + hidden VBS can hang before the window paints.
 
-**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak; lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
+**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak / listen; **serialized ActionQueue** (debounce + one-slot turn queue; Update stays disabled while checking/applying); lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
+
+**Fast taps / Update first:** SEND and ↻ are debounced and queued on one worker — never parallel capture+git on the WebView2 thread. ↻ stays disabled for the whole check→apply path.
+
+**Boot animation:** Arc-reactor style overlay (~2.2s) blocks clicks until bridge is ready + systems online (proof of life; stops Update/SEND races on open).
 
 **Logs if it still fails:** `out\jarvis-launch.log` and `out\jarvis-ui.log`.
 
@@ -111,7 +115,7 @@ jarvis route --workflow describe
 |------|----------|
 | **TTS (default)** | `edge-tts` neural **`en-GB-RyanNeural`** (British male). Needs network. Config: `configs/speech.yaml`. |
 | TTS fallback | `pyttsx3` → Windows **SAPI5**. Prefer UK voice if installed (see below). |
-| **STT** | Mic via **SpeechRecognition** + **sounddevice** (Google recognize for MVP). Needs network + mic permission. Without extras → stub; type in the box. |
+| **STT** | Mic via **SpeechRecognition** + **sounddevice** (Google recognize for MVP). Needs network + mic permission. `.[windows]` includes both; Desktop launch runs `python -m jarvis.desktop.deps` to install them if missing after a plain `git pull`. Without extras → clear stub message; type in the box. |
 
 ### Cooler British voice
 

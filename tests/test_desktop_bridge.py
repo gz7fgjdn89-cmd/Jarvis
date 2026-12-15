@@ -142,8 +142,94 @@ def test_async_turn_accepts_immediately(monkeypatch):
     # Give the daemon thread a moment.
     import time
 
-    time.sleep(0.05)
+    time.sleep(0.08)
     assert seen, "expected jarvisOnTurn evaluate_js"
+
+
+def test_apply_updates_rejects_reentrant(monkeypatch):
+    bridge = JarvisBridge(window=None)
+    calls = {"n": 0}
+    release = __import__("threading").Event()
+
+    def slow_apply(**kwargs):
+        calls["n"] += 1
+        release.wait(2.0)
+        return {
+            "ok": True,
+            "behind": False,
+            "updated": False,
+            "message": "Already up to date",
+        }
+
+    monkeypatch.setattr("jarvis.desktop.bridge.apply_updates", slow_apply)
+    # Claim as if an apply is in flight.
+    assert bridge._claim_update() is True
+    second = bridge.apply_updates(confirm_dirty=False)
+    assert second["ok"] is False
+    assert "already in progress" in second["message"].lower()
+    bridge._release_update()
+    release.set()
+
+
+def test_apply_updates_async_serializes(monkeypatch):
+    import time
+
+    bridge = JarvisBridge(window=None)
+    results: list[dict] = []
+    started = __import__("threading").Event()
+    release = __import__("threading").Event()
+
+    def slow_apply(**kwargs):
+        started.set()
+        release.wait(2.0)
+        return {
+            "ok": True,
+            "behind": False,
+            "updated": False,
+            "needs_confirm": False,
+            "message": "Already up to date",
+        }
+
+    monkeypatch.setattr("jarvis.desktop.bridge.apply_updates", slow_apply)
+    monkeypatch.setattr(
+        bridge, "_push_js", lambda cb, result: results.append({"cb": cb, "result": result})
+    )
+    a1 = bridge.apply_updates_async(False)
+    assert a1["accepted"] is True
+    assert started.wait(1.0)
+    # Second apply while _updating is claimed by the first job once it enters apply_updates.
+    # Wait until first job has claimed.
+    deadline = time.time() + 1.0
+    while time.time() < deadline and not bridge._updating:
+        time.sleep(0.01)
+    a2 = bridge.apply_updates_async(False)
+    assert a2["accepted"] is False or a2.get("busy")
+    release.set()
+    deadline = time.time() + 2.0
+    while time.time() < deadline and not results:
+        time.sleep(0.02)
+    assert results and results[0]["cb"] == "jarvisOnUpdateApply"
+
+
+def test_listen_async_pushes_callback(monkeypatch):
+    import time
+
+    bridge = JarvisBridge(window=None)
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        bridge,
+        "listen",
+        lambda: {"ok": True, "stub": True, "text": "", "message": "stub"},
+    )
+    monkeypatch.setattr(
+        bridge, "_push_js", lambda cb, result: seen.append({"cb": cb, "result": result})
+    )
+    accepted = bridge.listen_async()
+    assert accepted["accepted"] is True
+    deadline = time.time() + 2.0
+    while time.time() < deadline and not seen:
+        time.sleep(0.02)
+    assert seen and seen[0]["cb"] == "jarvisOnListen"
 
 
 def test_ping_reports_bridge_health():

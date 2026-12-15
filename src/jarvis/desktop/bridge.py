@@ -7,6 +7,7 @@ from typing import Any
 
 from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
+from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.speech import SpeechIO
 from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
@@ -62,6 +63,8 @@ class JarvisBridge:
         self._cfgs = load_configs()
         self.speech = SpeechIO(self._cfgs.get("speech"))
         self._updating = False
+        self._update_lock = threading.Lock()
+        self._actions = ActionQueue()
         self.status.on_change(self._push_status)
         self.status.set("Idle")
 
@@ -123,6 +126,21 @@ class JarvisBridge:
         self.status.set("Idle")
         return result
 
+    def is_updating(self) -> bool:
+        return bool(self._updating) or self._actions.busy("update", "update-check")
+
+    def _claim_update(self) -> bool:
+        """Atomically claim the update slot (safe vs concurrent async apply)."""
+        with self._update_lock:
+            if self._updating:
+                return False
+            self._updating = True
+            return True
+
+    def _release_update(self) -> None:
+        with self._update_lock:
+            self._updating = False
+
     def check_for_updates(self) -> dict[str, Any]:
         """Fetch origin/main and report behind/dirty — chip: Checking updates…"""
         desk = self._desktop_cfg()
@@ -157,7 +175,7 @@ class JarvisBridge:
         Pull if behind, reinstall .[windows], restart UI.
         Never force over dirty local changes unless confirm_dirty is true.
         """
-        if self._updating:
+        if not self._claim_update():
             return {
                 "ok": False,
                 "updated": False,
@@ -166,7 +184,6 @@ class JarvisBridge:
                 "status": self.status.text,
             }
         desk = self._desktop_cfg()
-        self._updating = True
         self.status.set("Updating…")
         try:
             result = apply_updates(
@@ -176,7 +193,7 @@ class JarvisBridge:
                 confirm_dirty=bool(confirm_dirty),
             )
         except Exception as exc:
-            self._updating = False
+            self._release_update()
             self.status.set("Idle")
             return {
                 "ok": False,
@@ -187,22 +204,23 @@ class JarvisBridge:
             }
 
         if result.get("needs_confirm") and not confirm_dirty:
-            self._updating = False
+            self._release_update()
             self.status.set("Confirm update")
             return {**result, "status": self.status.text, "restarting": False}
 
         if not result.get("ok"):
-            self._updating = False
+            self._release_update()
             self.status.set("Update failed")
             threading.Timer(3.0, lambda: self.status.set("Idle")).start()
             return {**result, "status": self.status.text, "restarting": False}
 
         if result.get("updated"):
+            # Keep _updating True until process exits on restart.
             self.status.set("Restarting…")
             schedule_ui_restart()
             return {**result, "status": self.status.text, "restarting": True}
 
-        self._updating = False
+        self._release_update()
         self.status.set("Up to date")
         threading.Timer(2.0, lambda: self.status.set("Idle")).start()
         return {**result, "status": self.status.text, "restarting": False}
@@ -350,19 +368,37 @@ class JarvisBridge:
             "screen_ask": screen_ask,
         }
 
+    def _push_js(self, callback: str, result: Any) -> None:
+        payload = json.dumps(result)
+        self._eval_js(f"window.{callback} && window.{callback}({payload})")
+
     def run_smoke_turn_async(self, user_text: str = "") -> dict[str, Any]:
         """
         Non-blocking turn for the HUD. Returns immediately; result via jarvisOnTurn.
-        Avoids WebView2 js_api freezes during mss capture / VLM / TTS.
+        Serialized on ActionQueue (coalesce rapid SEND taps to latest text).
         """
+        text = user_text or ""
 
-        def worker() -> None:
-            result = self.run_smoke_turn(user_text)
-            payload = json.dumps(result)
-            self._eval_js(f"window.jarvisOnTurn && window.jarvisOnTurn({payload})")
+        def job() -> dict[str, Any]:
+            return self.run_smoke_turn(text)
 
-        threading.Thread(target=worker, daemon=True, name="jarvis-turn").start()
-        return {"ok": True, "accepted": True, "status": self.status.text}
+        accepted = self._actions.submit(
+            "turn",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnTurn", result),
+            coalesce_key="turn",
+        )
+        if not accepted.get("accepted"):
+            return {
+                **accepted,
+                "status": self.status.text,
+            }
+        return {
+            "ok": True,
+            "accepted": True,
+            "queued": True,
+            "status": self.status.text,
+        }
 
     def speak_async(self, text: str) -> dict[str, Any]:
         """Speak off the WebView2 bridge thread (edge-tts / SAPI can block)."""
@@ -374,36 +410,65 @@ class JarvisBridge:
                 log.warning("speak_async failed: %s", exc)
                 self.status.set("Idle")
 
+        # Speak may overlap a finished turn's TTS; keep off the action queue so
+        # it cannot deadlock behind an update. Still never on the js_api thread.
         threading.Thread(target=worker, daemon=True, name="jarvis-speak").start()
         return {"ok": True, "accepted": True, "status": "Speaking…"}
+
+    def listen_async(self) -> dict[str, Any]:
+        """Non-blocking mic capture; result via jarvisOnListen."""
+
+        def job() -> dict[str, Any]:
+            return self.listen()
+
+        accepted = self._actions.submit(
+            "listen",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnListen", result),
+            coalesce_key="listen",
+        )
+        if not accepted.get("accepted"):
+            return {**accepted, "status": self.status.text}
+        self.status.set("Listening…")
+        return {"ok": True, "accepted": True, "status": "Listening…"}
 
     def on_launch_update_check_async(self) -> dict[str, Any]:
         """Non-blocking launch update check (git fetch must not freeze open)."""
 
-        def worker() -> None:
+        def job() -> dict[str, Any]:
             try:
-                result = self.on_launch_update_check()
+                return self.on_launch_update_check()
             except Exception as exc:
-                result = {
+                return {
                     "ok": False,
                     "skipped": False,
                     "message": str(exc),
                     "status": "Idle",
                 }
-            payload = json.dumps(result)
-            self._eval_js(
-                f"window.jarvisOnLaunchUpdate && window.jarvisOnLaunchUpdate({payload})"
-            )
 
-        threading.Thread(target=worker, daemon=True, name="jarvis-launch-update").start()
+        self._actions.submit(
+            "update-check",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnLaunchUpdate", result),
+            coalesce_key="update-check",
+        )
         return {"ok": True, "accepted": True, "status": self.status.text}
 
     def check_for_updates_async(self) -> dict[str, Any]:
-        def worker() -> None:
+        if self.is_updating():
+            return {
+                "ok": False,
+                "accepted": False,
+                "busy": True,
+                "message": "Update already in progress",
+                "status": self.status.text,
+            }
+
+        def job() -> dict[str, Any]:
             try:
-                result = self.check_for_updates()
+                return self.check_for_updates()
             except Exception as exc:
-                result = {
+                return {
                     "ok": False,
                     "behind": False,
                     "dirty": False,
@@ -411,20 +476,35 @@ class JarvisBridge:
                     "message": str(exc),
                     "status": "Idle",
                 }
-            payload = json.dumps(result)
-            self._eval_js(
-                f"window.jarvisOnUpdateCheck && window.jarvisOnUpdateCheck({payload})"
-            )
 
-        threading.Thread(target=worker, daemon=True, name="jarvis-update-check").start()
+        self._actions.submit(
+            "update-check",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnUpdateCheck", result),
+            coalesce_key="update-check",
+        )
+        self.status.set("Checking updates…")
         return {"ok": True, "accepted": True, "status": "Checking updates…"}
 
     def apply_updates_async(self, confirm_dirty: bool = False) -> dict[str, Any]:
-        def worker() -> None:
+        if self.is_updating() and self._updating:
+            return {
+                "ok": False,
+                "accepted": False,
+                "busy": True,
+                "updated": False,
+                "needs_confirm": False,
+                "message": "Update already in progress",
+                "status": self.status.text,
+            }
+        confirm = bool(confirm_dirty)
+
+        def job() -> dict[str, Any]:
             try:
-                result = self.apply_updates(confirm_dirty=bool(confirm_dirty))
+                return self.apply_updates(confirm_dirty=confirm)
             except Exception as exc:
-                result = {
+                self._release_update()
+                return {
                     "ok": False,
                     "updated": False,
                     "needs_confirm": False,
@@ -432,10 +512,12 @@ class JarvisBridge:
                     "status": "Idle",
                     "restarting": False,
                 }
-            payload = json.dumps(result)
-            self._eval_js(
-                f"window.jarvisOnUpdateApply && window.jarvisOnUpdateApply({payload})"
-            )
 
-        threading.Thread(target=worker, daemon=True, name="jarvis-update-apply").start()
+        self._actions.submit(
+            "update",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnUpdateApply", result),
+            coalesce_key="update",
+        )
+        self.status.set("Updating…")
         return {"ok": True, "accepted": True, "status": "Updating…"}
