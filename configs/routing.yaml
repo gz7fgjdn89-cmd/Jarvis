@@ -1,0 +1,29 @@
+# Two-lane routing: local-first, escalate only when needed.
+default_lane: local
+escalate_on_low_confidence: true
+confidence_threshold: 0.55
+# Force outsource for these workflow ids even if local is confident
+force_outsource_workflows:
+  - image_to_3d
+  - hard_reasoning
+  - grok_tools
+
+local:
+  provider: stub  # stub | ollama | llama_cpp
+  # Host: Windows + AMD RX 5700 (~8GB VRAM) + 16GB DDR4 — prefer Vulkan, not CUDA
+  vlm_model: qwen3-vl:4b          # primary
+  vlm_model_safe: qwen3-vl:2b     # tighter VRAM / watch loop
+  router_model: qwen2.5:1.5b      # prefer CPU; do not load a second VLM
+  # Avoid qwen3-vl:8b as default on this GPU
+  ollama_host: http://127.0.0.1:11434
+  llama_cpp_host: http://127.0.0.1:8080
+
+grok:
+  provider: stub  # stub | xai
+  model: grok-4.7
+  # Remote MCP / tools wired later once surface is confirmed
+
+specialists:
+  image_to_3d:
+    enabled: true
+    provider: stub

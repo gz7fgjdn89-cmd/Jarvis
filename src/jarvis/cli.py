@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from jarvis.arm.sim import SimulatedArm
+from jarvis.capture.screen import build_capture_provider
+from jarvis.config import load_configs
+from jarvis.core.types import SkillCommand, SkillName
+from jarvis.routing.policy import RoutingOrchestrator
+from jarvis.state.audit import AuditLog
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("jarvis.cli")
+
+
+def cmd_smoke(_: argparse.Namespace) -> int:
+    """End-to-end stub path — no GPU, display, or API keys required."""
+    cfgs = load_configs()
+    audit = AuditLog()
+
+    capture = build_capture_provider(cfgs["capture"])
+    packet = capture.capture()
+    audit.record(
+        "capture",
+        {"source": packet.source, "path": str(packet.image_path), "note": packet.note},
+    )
+    print(f"capture: {packet.source} -> {packet.image_path}")
+
+    router = RoutingOrchestrator(cfgs["routing"])
+    local_decision = router.decide(packet, workflow_id="describe")
+    print(
+        f"route[local-first]: lane={local_decision.lane} "
+        f"confidence={local_decision.confidence:.2f} reason={local_decision.reason}"
+    )
+    print(f"  summary: {local_decision.summary}")
+    audit.record("route", local_decision.__dict__)
+
+    outsource = router.decide(packet, workflow_id="image_to_3d")
+    print(
+        f"route[outsource]: lane={outsource.lane} reason={outsource.reason}"
+    )
+    print(f"  summary: {outsource.summary}")
+    audit.record("route_outsource", outsource.__dict__)
+
+    # Smoke fires skills back-to-back; disable rate limit (0 = off) so soft limits still demo.
+    safety = {**cfgs["safety"], "max_skill_rate_hz": 0}
+    arm = SimulatedArm(safety)
+    for command in (
+        SkillCommand(SkillName.MOVE_TO, x=0.05, y=0.20, z=0.10),
+        SkillCommand(SkillName.GRAB),
+        SkillCommand(SkillName.HOLD_POSITION),
+        SkillCommand(SkillName.RELEASE),
+    ):
+        result = arm.execute(command)
+        print(f"arm: ok={result.ok} dry_run={result.dry_run} {result.message}")
+        audit.record("arm", {"ok": result.ok, "message": result.message})
+
+    # Soft-limit rejection demo
+    bad = arm.execute(SkillCommand(SkillName.MOVE_TO, x=9.0, y=0.0, z=0.1))
+    print(f"arm(limit check): ok={bad.ok} {bad.message}")
+
+    print("smoke OK")
+    return 0
+
+
+def cmd_capture(_: argparse.Namespace) -> int:
+    cfgs = load_configs()
+    packet = build_capture_provider(cfgs["capture"]).capture()
+    print(packet)
+    return 0
+
+
+def cmd_route(args: argparse.Namespace) -> int:
+    cfgs = load_configs()
+    packet = build_capture_provider(cfgs["capture"]).capture()
+    decision = RoutingOrchestrator(cfgs["routing"]).decide(packet, workflow_id=args.workflow)
+    print(decision)
+    return 0
+
+
+def cmd_arm(args: argparse.Namespace) -> int:
+    cfgs = load_configs()
+    arm = SimulatedArm(cfgs["safety"])
+    name = SkillName(args.skill)
+    cmd = SkillCommand(name, x=args.x, y=args.y, z=args.z)
+    result = arm.execute(cmd)
+    print(result)
+    return 0 if result.ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("smoke", help="Run dry stub path (no GPU/API keys)")
+    s.set_defaults(func=cmd_smoke)
+
+    c = sub.add_parser("capture", help="Capture one frame via configured provider")
+    c.set_defaults(func=cmd_capture)
+
+    r = sub.add_parser("route", help="Capture + route through two-lane policy")
+    r.add_argument("--workflow", default="describe")
+    r.set_defaults(func=cmd_route)
+
+    a = sub.add_parser("arm", help="Send a high-level skill to the sim arm")
+    a.add_argument("skill", choices=[s.value for s in SkillName])
+    a.add_argument("--x", type=float, default=None)
+    a.add_argument("--y", type=float, default=None)
+    a.add_argument("--z", type=float, default=None)
+    a.set_defaults(func=cmd_arm)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    raise SystemExit(args.func(args))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

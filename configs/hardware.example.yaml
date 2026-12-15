@@ -1,0 +1,13 @@
+# Copy to hardware.yaml (gitignored) when a SKU is chosen.
+arm:
+  sku: TBD
+  dof: TBD
+  has_gripper: true
+  driver: sim  # sim | serial | sdk
+  serial_port: /dev/ttyUSB0
+camera:
+  device_index: 0
+  mount: overhead  # overhead | side | eye_in_hand
+kill_switch:
+  physical_desk_switch: true
+  notes: "Hardware power interrupt on desk — required before live motion"

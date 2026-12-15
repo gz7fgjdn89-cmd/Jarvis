@@ -1,0 +1,4 @@
+id: describe
+description: Local-first screen describe / classify
+preferred_lane: local
+allow_outsource: true

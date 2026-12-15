@@ -1,0 +1,10 @@
+mode: on_demand  # on_demand | watch (watch stays local-only)
+provider: stub  # stub | mss | portal
+default_roi: full  # full | active_window | region
+downsample_max_width: 1280
+save_captures: false
+output_dir: out/captures
+# Continuous watch (if enabled later): never upload every frame to cloud
+watch:
+  interval_ms: 1500
+  local_only: true
