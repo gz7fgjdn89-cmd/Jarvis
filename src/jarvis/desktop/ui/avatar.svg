@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="JARVIS placeholder avatar">
+  <defs>
+    <radialGradient id="core" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e8ffff"/>
+      <stop offset="35%" stop-color="#3de0ff"/>
+      <stop offset="100%" stop-color="#046a8a"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7ef9ff"/>
+      <stop offset="100%" stop-color="#0a8db0"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="60" fill="#041018" stroke="url(#ring)" stroke-width="2"/>
+  <circle cx="64" cy="64" r="48" fill="none" stroke="#1ec8e6" stroke-width="1" opacity="0.55" stroke-dasharray="4 6"/>
+  <circle cx="64" cy="64" r="34" fill="none" stroke="#5cf0ff" stroke-width="1.5" opacity="0.8"/>
+  <circle cx="64" cy="64" r="18" fill="url(#core)"/>
+  <circle cx="64" cy="64" r="8" fill="#f5ffff" opacity="0.95"/>
+  <path d="M64 18 L68 28 L64 26 L60 28 Z" fill="#7ef9ff"/>
+  <path d="M64 110 L60 100 L64 102 L68 100 Z" fill="#7ef9ff" opacity="0.7"/>
+</svg>

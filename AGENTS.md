@@ -19,6 +19,8 @@ jarvis capture
 jarvis route --workflow describe
 jarvis route --workflow image_to_3d
 jarvis arm move_to --x 0.05 --y 0.2 --z 0.1
+pip install -e ".[desktop]"   # Windows HUD
+jarvis ui
 pytest
 ```
 

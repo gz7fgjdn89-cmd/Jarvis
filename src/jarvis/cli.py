@@ -101,6 +101,12 @@ def cmd_arm(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_ui(_: argparse.Namespace) -> int:
+    from jarvis.desktop.app import run_desktop
+
+    return run_desktop()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -121,6 +127,9 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--y", type=float, default=None)
     a.add_argument("--z", type=float, default=None)
     a.set_defaults(func=cmd_arm)
+
+    u = sub.add_parser("ui", help="Always-on-top JARVIS HUD (needs pip install -e '.[desktop]')")
+    u.set_defaults(func=cmd_ui)
 
     return p
 
