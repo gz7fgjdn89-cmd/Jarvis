@@ -35,10 +35,19 @@ def test_boot_overlay_markup_and_guards():
     html = (root / "index.html").read_text(encoding="utf-8")
     css = (root / "styles.css").read_text(encoding="utf-8")
     js = (root / "app.js").read_text(encoding="utf-8")
+    app_py = (
+        Path(__file__).resolve().parents[1] / "src" / "jarvis" / "desktop" / "app.py"
+    ).read_text(encoding="utf-8")
     assert 'id="boot-overlay"' in html
     assert 'class="booting"' in html
     assert "boot-reactor" in css
     assert "body.booting" in css
+    assert "body:not(.booting)" in css
     assert "requireInteractive" in js
     assert "BOOT_MIN_MS" in js
+    assert "BOOT_MAX_MS" in js
+    assert "jarvisForceInteractive" in js
     assert "finishBootOverlay" in js
+    assert "Analyzing…" in js
+    assert "focus retry" in app_py or "Timer" in app_py
+    assert "jarvisBridgeReady" in app_py

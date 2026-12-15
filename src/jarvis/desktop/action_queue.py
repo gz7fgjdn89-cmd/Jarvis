@@ -120,7 +120,7 @@ class ActionQueue:
                 try:
                     job.on_done(result)
                 except Exception as exc:
-                    log.debug("ActionQueue on_done failed: %s", exc)
+                    log.warning("ActionQueue on_done failed for %s: %s", job.kind, exc)
 
     def close(self) -> None:
         with self._lock:

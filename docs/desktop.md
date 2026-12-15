@@ -78,9 +78,11 @@ Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
 
 **Fast taps / Update first:** SEND and ↻ are debounced and queued on one worker — never parallel capture+git on the WebView2 thread. ↻ stays disabled for the whole check→apply path.
 
-**Boot animation:** Arc-reactor style overlay (~2.2s) blocks clicks until bridge is ready + systems online (proof of life; stops Update/SEND races on open).
+**Boot animation:** Arc-reactor style overlay (~2.2s min) blocks clicks until bridge is ready + systems online. Hardened with bridge poll retries, staggered focus, and an **8s absolute failsafe** so the HUD cannot stay non-interactive after open.
 
 **Logs if it still fails:** `out\jarvis-launch.log` and `out\jarvis-ui.log`.
+
+**Screen describe brevity:** “what's on screen?” replies are constrained to ~3–6 short bullets / ~400 characters (VLM prompt + post-truncate). Chip/status/chat show **Analyzing…** (brief TTS if enabled). Jarvis HUD self-narration is filtered when possible.
 
 ## Run from terminal (optional)
 

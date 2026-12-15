@@ -75,6 +75,46 @@ def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
     assert result["screen_ask"] is True
     assert seen["local_provider"] == "auto"
     assert seen["has_on_status"] is True
+    assert "test description" in result["reply"]
+    assert "You said:" not in result["reply"]
+
+
+def test_screen_ask_truncates_verbose_describe(monkeypatch):
+    verbose = " ".join(
+        ["The screen shows the same browser panel with identical toolbars again."] * 40
+    )
+
+    class FakeRouter:
+        def __init__(self, cfg, *, on_status=None):
+            pass
+
+        def decide(self, packet, workflow_id="describe"):
+            from jarvis.core.types import RouteDecision
+
+            return RouteDecision(
+                lane="local",
+                workflow_id=workflow_id,
+                reason="test",
+                confidence=0.9,
+                summary=verbose,
+            )
+
+    monkeypatch.setattr("jarvis.desktop.bridge.RoutingOrchestrator", FakeRouter)
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["capture"] = {
+        "provider": "stub",
+        "default_target": "full",
+        "output_dir": "out/captures",
+    }
+    bridge._cfgs["routing"] = {
+        "local": {"provider": "stub"},
+        "escalate_on_low_confidence": False,
+    }
+    result = bridge.run_smoke_turn("whats on my screen")
+    assert result["ok"] is True
+    # Description body (before Lane/Note) stays HUD-short.
+    body = result["reply"].split("Lane:")[0]
+    assert len(body) <= 420
 
 
 def test_smoke_turn_grok_keyword_triggers_outsource_note():

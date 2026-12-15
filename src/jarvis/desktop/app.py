@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from pathlib import Path
 
 from jarvis.config import repo_root
@@ -90,8 +91,8 @@ def run_desktop() -> int:
         return 1
     bridge.bind_window(window)
 
-    def _on_ready() -> None:
-        """Activate + focus after start (hidden VBS parent often skips activation)."""
+    def _activate_and_focus() -> None:
+        """Activate + focus (hidden VBS parent often skips first activation)."""
         try:
             window.show()
         except Exception as exc:
@@ -104,12 +105,24 @@ def run_desktop() -> int:
             log.debug("window.restore: %s", exc)
         try:
             window.evaluate_js(
-                "try { document.body && document.body.focus(); "
-                "var i=document.getElementById('input'); if(i) i.focus(); "
-                "window.jarvisBridgeReady && window.jarvisBridgeReady(); } catch (e) {}"
+                "try {"
+                "  window.jarvisBridgeReady && window.jarvisBridgeReady();"
+                "  document.body && document.body.focus();"
+                "  var i=document.getElementById('input'); if(i) i.focus();"
+                "} catch (e) {}"
             )
         except Exception as exc:
             log.debug("focus evaluate_js: %s", exc)
+
+    def _on_ready() -> None:
+        """First paint + retries — Desktop .vbs launch often needs a second focus."""
+        _activate_and_focus()
+        # Staggered retries: WebView2 + hidden parent race focus away on open.
+        for delay_ms in (200, 600, 1200):
+            try:
+                threading.Timer(delay_ms / 1000.0, _activate_and_focus).start()
+            except Exception as exc:
+                log.debug("focus retry schedule: %s", exc)
 
     log.info("Starting JARVIS HUD (always on top); log=%s", log_path)
     # Private HTTP server: file:// + WebView2 is flaky for js_api when the

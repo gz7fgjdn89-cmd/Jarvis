@@ -6,14 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.core.types import ContextPacket, RouteDecision
+from jarvis.routing.describe import DESCRIBE_MAX_TOKENS, DESCRIBE_PROMPT
 from jarvis.routing.vision_http import http_json, image_data_url
 
 log = logging.getLogger(__name__)
-
-DESCRIBE_PROMPT = (
-    "Describe what is visible on this screen capture in clear, concise English. "
-    "Name the main windows, apps, and any prominent text or UI."
-)
 
 
 class GrokRouter:
@@ -71,17 +67,21 @@ class GrokRouter:
             if not path.is_file():
                 raise RuntimeError(f"capture image missing: {path}")
             data_url = image_data_url(path)
+            prompt = (
+                DESCRIBE_PROMPT
+                if workflow_id == "describe"
+                else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}"
+            )
             payload = {
                 "model": self.model,
+                "max_tokens": int(self.cfg.get("max_tokens", DESCRIBE_MAX_TOKENS)),
                 "messages": [
                     {
                         "role": "user",
                         "content": [
                             {
                                 "type": "text",
-                                "text": DESCRIBE_PROMPT
-                                if workflow_id == "describe"
-                                else f"Workflow={workflow_id}. {DESCRIBE_PROMPT}",
+                                "text": prompt,
                             },
                             {"type": "image_url", "image_url": {"url": data_url}},
                         ],
