@@ -4,7 +4,11 @@ from jarvis.desktop.automation import (
     StubBackend,
 )
 from jarvis.desktop.bridge import JarvisBridge
-from jarvis.desktop.intent import parse_desktop_intent
+from jarvis.desktop.intent import (
+    is_cancel_utterance,
+    is_confirm_utterance,
+    parse_desktop_intent,
+)
 
 
 def test_parse_type_in_chrome():
@@ -38,6 +42,18 @@ def test_parse_ignores_describe_chat():
     assert parse_desktop_intent("what's on screen?") is None
     assert parse_desktop_intent("hello jarvis") is None
     assert parse_desktop_intent("describe the browser") is None
+
+
+def test_confirm_and_cancel_utterances():
+    assert is_confirm_utterance("confirm")
+    assert is_confirm_utterance("Yes")
+    assert is_confirm_utterance("approve")
+    assert is_confirm_utterance("go ahead")
+    assert not is_confirm_utterance("confirm this on screen")
+    assert not is_confirm_utterance("type confirm in chrome")
+    assert is_cancel_utterance("cancel")
+    assert is_cancel_utterance("never mind")
+    assert not is_cancel_utterance("cancel my flight plan")
 
 
 def test_dry_run_type_and_search():
@@ -118,7 +134,97 @@ def test_bridge_routes_type_without_capture(monkeypatch):
     assert result["desktop_action"] is True
     assert result["lane"] == "desktop"
     assert "DRY-RUN" in result["reply"] or "type" in result["reply"].lower()
-    assert result.get("needs_confirm") is False
+    # Dry-run holds pending so chat confirm is not routed to describe.
+    assert result.get("needs_confirm") is True
+    assert bridge._pending_desktop is not None
+
+
+def test_dry_run_confirm_does_not_describe(monkeypatch):
+    """Bug: after [DRY-RUN] type_text, typing confirm must not run VLM/describe."""
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["safety"] = {
+        "desktop": {
+            "enabled": True,
+            "dry_run": True,
+            "require_confirm": True,
+        }
+    }
+    # Force stub routing so a mistaken describe path would still be detectable.
+    bridge._cfgs["routing"] = {
+        "local": {"provider": "stub"},
+        "escalate_on_low_confidence": False,
+    }
+    bridge._cfgs["capture"] = {
+        "provider": "stub",
+        "default_target": "full",
+        "output_dir": "out/captures",
+    }
+    first = bridge.run_smoke_turn('type "hello" in chrome')
+    assert first["desktop_action"] is True
+    assert first.get("dry_run") is True
+    assert bridge._pending_desktop is not None
+
+    # Keep dry_run true on reload so confirm asks to flip the flag.
+    monkeypatch.setattr(
+        bridge,
+        "_reload_safety_cfg",
+        lambda: None,
+    )
+    second = bridge.run_smoke_turn("confirm")
+    assert second["desktop_action"] is True
+    assert second.get("lane") == "desktop"
+    assert "Lane:" not in second["reply"]
+    assert "dry-run" in second["reply"].lower()
+    assert second.get("needs_confirm") is True
+    assert bridge._pending_desktop is not None
+
+
+def test_chat_confirm_runs_live_require_confirm(monkeypatch):
+    """Chat confirm/yes/approve executes pending live action (require_confirm)."""
+    bridge = JarvisBridge(window=None)
+    safety = {
+        "desktop": {
+            "enabled": True,
+            "dry_run": False,
+            "require_confirm": True,
+            "allowlisted_actions": [
+                "focus_window",
+                "type_text",
+                "click",
+                "search",
+                "hotkey",
+            ],
+        }
+    }
+    bridge._cfgs["safety"] = safety
+    monkeypatch.setattr(
+        "jarvis.desktop.automation.build_backend",
+        lambda **_k: StubBackend(),
+    )
+    monkeypatch.setattr(
+        bridge,
+        "_reload_safety_cfg",
+        lambda: None,
+    )
+    pending = bridge.run_smoke_turn('type "hello" in chrome')
+    assert pending["needs_confirm"] is True
+    assert bridge._pending_desktop is not None
+
+    done = bridge.run_smoke_turn("yes")
+    assert done["ok"] is True
+    assert done.get("desktop_action") is True
+    assert done.get("needs_confirm") is False
+    assert done.get("dry_run") is False
+    assert bridge._pending_desktop is None
+
+
+def test_confirm_without_pending_skips_describe():
+    bridge = JarvisBridge(window=None)
+    result = bridge.run_smoke_turn("confirm")
+    assert result["desktop_action"] is True
+    assert result["ok"] is False
+    assert "No desktop action" in result["reply"]
+    assert result.get("lane") == "desktop"
 
 
 def test_bridge_confirm_flow_for_live(monkeypatch):
@@ -144,6 +250,7 @@ def test_bridge_confirm_flow_for_live(monkeypatch):
         "jarvis.desktop.automation.build_backend",
         lambda **_k: StubBackend(),
     )
+    monkeypatch.setattr(bridge, "_reload_safety_cfg", lambda: None)
     pending = bridge.run_smoke_turn("search for quantum")
     assert pending["needs_confirm"] is True
     assert bridge._pending_desktop is not None
@@ -156,3 +263,52 @@ def test_bridge_confirm_flow_for_live(monkeypatch):
     done = bridge.confirm_desktop_action(confirm=True)
     assert done["ok"] is True
     assert done.get("needs_confirm") is False
+
+
+def test_dry_run_confirm_then_live_after_reload(monkeypatch):
+    """After dry-run hold, flipping dry_run false + confirm runs live."""
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["safety"] = {
+        "desktop": {
+            "enabled": True,
+            "dry_run": True,
+            "require_confirm": True,
+            "allowlisted_actions": [
+                "focus_window",
+                "type_text",
+                "click",
+                "search",
+                "hotkey",
+            ],
+        }
+    }
+    monkeypatch.setattr(
+        "jarvis.desktop.automation.build_backend",
+        lambda **_k: StubBackend(),
+    )
+    first = bridge.run_smoke_turn('type "hello"')
+    assert first.get("dry_run") is True
+    assert bridge._pending_desktop is not None
+
+    def flip_to_live() -> None:
+        bridge._cfgs["safety"] = {
+            "desktop": {
+                "enabled": True,
+                "dry_run": False,
+                "require_confirm": True,
+                "allowlisted_actions": [
+                    "focus_window",
+                    "type_text",
+                    "click",
+                    "search",
+                    "hotkey",
+                ],
+            }
+        }
+
+    monkeypatch.setattr(bridge, "_reload_safety_cfg", flip_to_live)
+    done = bridge.run_smoke_turn("approve")
+    assert done["ok"] is True
+    assert done.get("dry_run") is False
+    assert done.get("needs_confirm") is False
+    assert bridge._pending_desktop is None

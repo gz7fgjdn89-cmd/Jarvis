@@ -12,8 +12,8 @@ Configured under `configs/safety.yaml` → `desktop:`:
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `dry_run` | `true` | Log intended focus/type/click; do not drive the OS |
-| `require_confirm` | `true` | When live (`dry_run: false`), HUD Confirm before each action |
+| `dry_run` | `true` | Log intended focus/type/click; do not drive the OS (pending held for confirm) |
+| `require_confirm` | `true` | When live (`dry_run: false`), HUD Confirm / chat `confirm`/`yes`/`approve` before each action |
 | `block_privilege_escalation` | `true` | Refuse Win/Alt system hotkeys; never `runas` / UAC |
 | `allowlisted_actions` | focus/type/click/search/hotkey | Soft allowlist |
 | `max_actions_per_minute` | `20` | Rate limit |
