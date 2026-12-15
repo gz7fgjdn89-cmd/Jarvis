@@ -1,6 +1,8 @@
 # JARVIS
 
-Personal staged assistant: **local-first** screen capture + VLM routing on one consumer GPU, with **Grok/specialist outsource** only when local cannot — plus a future **hobby desk arm** driven by high-level skills (`move_to`, `grab`, `release`, `hold_position`).
+Personal staged assistant: **local-first** screen capture + VLM routing on the host GPU, with **Grok/specialist outsource** only when local cannot — plus a future **hobby desk arm** driven by high-level skills (`move_to`, `grab`, `release`, `hold_position`).
+
+**Confirmed host:** Windows · Ryzen 7 3700X · 16 GB DDR4 · **AMD RX 5700 (~8 GB VRAM)** — local lane targets **Vulkan/AMD**, not CUDA.
 
 Phase 1 scaffold: stubs that run without GPU, display permissions, or API keys.
 
@@ -30,5 +32,5 @@ See `AGENTS.md` and `docs/architecture.md`. Config lives in `configs/` (`routing
 ## Optional later
 
 - Screen capture: `pip install -e ".[screen]"` and set `configs/capture.yaml` `provider: mss` (OS permissions apply).
-- Local VLM: install Ollama, pull `qwen3-vl:4b` (8GB) or `qwen3-vl:8b` (16GB), set `configs/routing.yaml` `local.provider: ollama`.
+- Local VLM (later; no install guide in this PR): prefer llama.cpp **Vulkan** with `qwen3-vl:4b` (or `qwen3-vl:2b` if VRAM is tight). Ollama Vulkan is optional if it binds to the RX 5700. Set `configs/routing.yaml` accordingly.
 - Grok: set `XAI_API_KEY` and `grok.provider: xai` when the API surface is confirmed.

@@ -4,7 +4,8 @@
 
 Two-lane personal JARVIS:
 
-1. **Local-First Lane** — lightweight NVIDIA/open VLM + router on one 8–16GB GPU for screen watch / classify / route.
+1. **Local-First Lane** — lightweight VLM + router on the host GPU for screen watch / classify / route.
+   Confirmed host: **Windows + Ryzen 7 3700X + 16 GB DDR4 + AMD RX 5700 (~8 GB VRAM)**. Prefer **llama.cpp Vulkan** (Ollama Vulkan optional). Not CUDA/NIM.
 2. **Specialist/Grok Outsource Lane** — only when local cannot (hard vision/reasoning, Grok tools/MCP, image-to-3D, etc.).
 
 Phase 2 (later): small hobby desk arm; AI high-level autonomy via skills over kinematics — **never** raw joint-angle streaming from a model.
@@ -42,10 +43,12 @@ pytest
 - Default provider: `stub` (CI-safe).
 - Real grab: `mss` optional extra; macOS Screen Recording, Windows capture consent, Linux Wayland portals.
 
-## Suggested local models
+## Suggested local models (this host: RX 5700 ~8 GB VRAM)
 
-- **8GB:** `qwen3-vl:4b` (+ optional `qwen2.5:1.5b` text router)
-- **16GB:** `qwen3-vl:8b`
+- **Primary:** `qwen3-vl:4b` (Q4) via llama.cpp Vulkan / Ollama Vulkan
+- **Watch-loop / safer:** `qwen3-vl:2b` or MiniCPM-V / SmolVLM-class
+- **Optional text router:** `qwen2.5:1.5b` on CPU (avoid a second VLM in VRAM)
+- **Avoid as default:** `qwen3-vl:8b` — too tight with Windows + 16 GB system RAM
 
 ## Do not
 
