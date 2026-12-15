@@ -17,6 +17,23 @@ log = logging.getLogger(__name__)
 CHIP_W, CHIP_H = 220, 44
 FULL_W, FULL_H = 380, 560
 
+_SCREEN_ASK_HINTS = (
+    "what's on screen",
+    "whats on screen",
+    "what is on screen",
+    "on my screen",
+    "on the screen",
+    "describe",
+    "look at",
+    "watch desktop",
+    "watch screen",
+    "see my screen",
+    "screenshot",
+    "what do you see",
+    "what's on my",
+    "whats on my",
+)
+
 
 def _watching_label(target_mode: str, title: str | None) -> str:
     if target_mode == "window":
@@ -24,7 +41,15 @@ def _watching_label(target_mode: str, title: str | None) -> str:
         if len(label) > 28:
             label = label[:27] + "…"
         return f"Watching «{label}»…"
-    return "Watching desktop…"
+    return "Watching…"
+
+
+def is_screen_ask(user_text: str) -> bool:
+    lowered = (user_text or "").strip().lower()
+    if not lowered:
+        # Empty send still runs a capture+describe turn from the HUD.
+        return True
+    return any(h in lowered for h in _SCREEN_ASK_HINTS)
 
 
 class JarvisBridge:
@@ -202,24 +227,54 @@ class JarvisBridge:
             return self.apply_updates(confirm_dirty=False)
         return {**checked, "skipped": False}
 
+    def _capture_cfg_for_turn(self, screen_ask: bool) -> dict[str, Any]:
+        """Prefer live mss/auto capture for screen asks even if YAML still says stub."""
+        cfg = dict(self._cfgs.get("capture") or {})
+        provider = str(cfg.get("provider", "stub")).lower()
+        if screen_ask and provider == "stub":
+            live = {**cfg, "provider": "auto"}
+            log.info("screen ask: upgrading capture stub → auto for this turn")
+            return live
+        return cfg
+
+    def _routing_cfg_for_turn(self, screen_ask: bool) -> dict[str, Any]:
+        """Prefer local VLM auto-detect for screen asks when YAML still says stub."""
+        cfg = dict(self._cfgs.get("routing") or {})
+        local = dict(cfg.get("local") or {})
+        if screen_ask and str(local.get("provider", "stub")).lower() == "stub":
+            local["provider"] = "auto"
+            cfg["local"] = local
+            log.info("screen ask: upgrading local VLM stub → auto for this turn")
+        return cfg
+
+    def ping(self) -> dict[str, Any]:
+        """Cheap bridge health check for the HUD (proves js_api is live)."""
+        return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
+
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
-        One chat turn: capture → local-first route (and optional outsource note).
-        Updates status for the chip: Watching… / Thinking… / Talking to Grok… / Idle.
+        One chat turn: capture → local-first vision describe (and optional outsource).
+        Chip: Watching… → Analyzing… → optional Talking to Grok… → Idle.
         """
         user_text = (user_text or "").strip()
-        target = target_from_config(self._cfgs["capture"])
+        screen_ask = is_screen_ask(user_text)
+        capture_cfg = self._capture_cfg_for_turn(screen_ask)
+        target = target_from_config(capture_cfg)
         watch_title = target.title_contains
         self.status.set(_watching_label(target.mode, watch_title))
 
-        capture = build_capture_provider(self._cfgs["capture"])
+        capture = build_capture_provider(capture_cfg)
         try:
             packet = capture.capture(target)
         except Exception as exc:
             self.status.set("Idle")
             return {
                 "ok": False,
-                "reply": f"Capture failed: {exc}",
+                "reply": (
+                    f"Capture failed: {exc}\n"
+                    "Set configs/capture.yaml provider to mss or auto "
+                    "(stub is CI-only), then tap ↻ or restart the HUD."
+                ),
                 "status": "Idle",
                 "lane": None,
                 "capture": None,
@@ -232,19 +287,25 @@ class JarvisBridge:
         if title_meta:
             self.status.set(_watching_label(target.mode, str(title_meta)))
 
-        self.status.set("Thinking locally…")
-        router = RoutingOrchestrator(self._cfgs["routing"])
+        self.status.set("Analyzing…")
+        router = RoutingOrchestrator(self._routing_cfg_for_turn(screen_ask))
         decision = router.decide(packet, workflow_id="describe")
 
-        reply_bits = [
-            f"Lane: {decision.lane}",
-            f"Workflow: {decision.workflow_id}",
-            decision.summary or decision.reason,
-        ]
+        reply_bits: list[str] = []
+        if user_text:
+            reply_bits.append(f"You said: {user_text}")
+        # Prefer the model description first for screen asks; keep lane meta after.
+        description = (decision.summary or decision.reason or "").strip()
+        if description:
+            reply_bits.append(description)
+        reply_bits.append(f"Lane: {decision.lane} · {decision.workflow_id}")
         if packet.image_path:
             reply_bits.append(f"Capture: {packet.image_path.name} ({packet.source})")
-        if user_text:
-            reply_bits.insert(0, f"You said: {user_text}")
+        if packet.source == "stub" and screen_ask:
+            reply_bits.append(
+                "Note: still on stub capture — install mss (`pip install -e \".[windows]\"`) "
+                "and set capture.provider to mss/auto for a real desktop grab."
+            )
 
         lowered = user_text.lower()
         if any(k in lowered for k in ("grok", "3d", "hard", "outsource")):
@@ -259,8 +320,9 @@ class JarvisBridge:
             "reply": reply,
             "status": self.status.text,
             "lane": decision.lane,
-            "capture": str(packet.image_path),
+            "capture": str(packet.image_path) if packet.image_path else None,
             "target_mode": target.mode,
+            "screen_ask": screen_ask,
         }
 
     def run_smoke_turn_async(self, user_text: str = "") -> None:

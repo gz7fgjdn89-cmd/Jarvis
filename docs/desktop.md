@@ -21,13 +21,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-desktop-short
 # Or: jarvis install-shortcut
 ```
 
-Optional capture example — edit `configs\capture.yaml`:
+For real screen grabs day-to-day, edit `configs\capture.yaml`:
 
 ```yaml
-provider: mss
-default_target: window
-window:
-  title_contains: "Notepad"
+provider: mss   # or auto
+default_target: full
+# Or watch one window:
+# default_target: window
+# window:
+#   title_contains: "Notepad"
+```
+
+For a local vision model on the **RX 5700** (Vulkan, not CUDA), edit `configs\routing.yaml`:
+
+```yaml
+local:
+  provider: auto   # or ollama | llama_cpp
+  vlm_model: qwen3-vl:4b
 ```
 
 ## Every time (no terminal)
@@ -37,6 +47,29 @@ window:
 3. On launch, JARVIS can check for updates (`configs/desktop.yaml` → `check_updates_on_launch`). It will not overwrite dirty local changes without asking.
 
 Dirty tree: the HUD asks **Update anyway?** before pulling. Confirmed pulls still never `git reset --hard`.
+
+### Update without the HUD
+
+```powershell
+cd path\to\Jarvis
+git pull
+.\.venv\Scripts\activate
+pip install -e ".[windows]"
+```
+
+Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
+
+## HUD clicks dead after Desktop launch (fixed)
+
+**Symptom:** Double-click Desktop icon (`.vbs` → `.bat` → `jarvis ui`) opens the HUD; TTS may still work; SEND / MIC / collapse / ↻ / text input do nothing.
+
+**Root cause (combined):**
+
+1. `easy_drag=True` on WebView2 can steal `mousedown` into a native window-move loop so the page never gets `click` (worse when the process is spawned from a **hidden** WScript/`cmd` parent with no console).
+2. Default `text_select=False` blocks chat input editing.
+3. Loading the UI over `file://` made the js_api bridge flaky under that launch path; the HUD now serves itself over pywebview’s private HTTP server and focuses the window on start.
+
+**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, focus-on-ready. Pull / tap ↻ to get it.
 
 ## Run from terminal (optional)
 
@@ -54,6 +87,21 @@ jarvis ui
 ```
 
 CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis update --confirm-dirty`.
+
+## Screen ask (describe what’s on screen)
+
+1. Set capture to `mss` or `auto` (see above). HUD screen-asks also try `auto` even if YAML still says `stub`.
+2. Start a local VLM if you have one:
+   - **llama.cpp Vulkan** listening at `http://127.0.0.1:8080` (preferred on RX 5700), or
+   - **Ollama Vulkan** at `http://127.0.0.1:11434` with `qwen3-vl:4b` (or `2b` if VRAM is tight).
+3. In the HUD type: `what's on screen?` or `describe` or `watch desktop` → chip shows **Watching…** then **Analyzing…**.
+4. If no local VLM is up, Jarvis escalates with an **honest** message: Grok/X **premium chat is not an API**. Real cloud vision needs `XAI_API_KEY` and `grok.provider: xai` in `configs/routing.yaml`.
+
+```powershell
+jarvis capture
+jarvis route --workflow describe
+```
+
 ## Speech
 
 | Path | Behavior |
@@ -93,9 +141,9 @@ Minimized / GPU-protected apps may yield a blank frame — WinRT Graphics Captur
 | Chip | When |
 |------|------|
 | `Idle` | Resting |
-| `Watching desktop…` / `Watching «title»…` | Capture |
-| `Thinking locally…` | Local route |
-| `Talking to Grok…` | Outsource keyword path |
+| `Watching…` / `Watching «title»…` | Capture |
+| `Analyzing…` | Local / outsource vision describe |
+| `Talking to Grok…` | Outsource keyword / escalation path |
 | `Speaking…` | TTS |
 | `Listening…` | Mic STT |
 | `Checking updates…` / `Update available` / `Up to date` | GitHub update check |

@@ -2,6 +2,8 @@ mode: on_demand  # on_demand | watch (watch stays local-only)
 # stub = CI/smoke synthetic PNG
 # mss / auto = full desktop via mss; on Windows, window targets use HWND PrintWindow
 # windows_window = force HWND path only
+# stub = CI/smoke. On Ferdinand's Windows box use mss or auto for real grabs.
+# HUD screen-asks also try auto even if this is still stub.
 provider: stub  # stub | mss | auto | windows_window | portal | windows_graphics_capture
 # Target modes (Phase 1):
 #   full              — entire desktop / primary monitor

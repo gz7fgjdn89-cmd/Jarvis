@@ -38,22 +38,49 @@ def run_desktop() -> int:
         return 1
 
     bridge = JarvisBridge()
+    # Framed window: easy_drag must stay False. On older EdgeChromium builds,
+    # easy_drag=True can steal mousedown (native move loop) so SEND/MIC/collapse
+    # never fire — especially noticeable when started from a hidden .vbs/.bat
+    # with no console. text_select=True is required for the chat input.
     window = webview.create_window(
         title="JARVIS",
-        url=index.as_uri(),
+        url=str(index),
         width=FULL_W,
         height=FULL_H,
         on_top=True,
         resizable=True,
         background_color="#03080f",
         frameless=False,
-        easy_drag=True,
+        easy_drag=False,
+        text_select=True,
+        focus=True,
         js_api=bridge,
     )
     bridge.bind_window(window)
 
+    def _on_ready() -> None:
+        """Activate + focus after start (hidden VBS parent often skips activation)."""
+        try:
+            window.show()
+        except Exception as exc:
+            log.debug("window.show: %s", exc)
+        try:
+            window.restore()
+        except Exception as exc:
+            log.debug("window.restore: %s", exc)
+        try:
+            window.evaluate_js(
+                "try { document.body && document.body.focus(); "
+                "var i=document.getElementById('input'); if(i) i.focus(); "
+                "window.jarvisBridgeReady && window.jarvisBridgeReady(); } catch (e) {}"
+            )
+        except Exception as exc:
+            log.debug("focus evaluate_js: %s", exc)
+
     log.info("Starting JARVIS HUD (always on top)")
-    webview.start(debug=False)
+    # Private HTTP server: file:// + WebView2 is flaky for js_api when the
+    # process is spawned from WScript with a hidden console.
+    webview.start(_on_ready, http_server=True, debug=False)
     return 0
 
 
