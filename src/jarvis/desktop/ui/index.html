@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JARVIS</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600&family=Rajdhani:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app-chip" title="Click to expand">
+      <span class="chip-dot" aria-hidden="true"></span>
+      <span id="chip-status" class="chip-text">Idle</span>
+    </div>
+
+    <div id="app-full">
+      <header class="topbar">
+        <img class="avatar" src="avatar.svg" alt="JARVIS avatar" />
+        <div class="brand">
+          <h1>JARVIS</h1>
+          <p id="status-line" class="status-line">Idle</p>
+        </div>
+        <button id="btn-collapse" class="icon-btn" type="button" title="Collapse to status chip">
+          ▢
+        </button>
+      </header>
+
+      <div class="hud-scan" aria-hidden="true"></div>
+
+      <div id="messages" role="log" aria-live="polite"></div>
+
+      <div class="composer">
+        <button id="btn-mic" type="button" title="Speech in">MIC</button>
+        <input
+          id="input"
+          type="text"
+          placeholder="Ask Jarvis…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btn-send" type="button">SEND</button>
+      </div>
+      <p class="hint">Local-first stubs · Grok premium outsource later · Always on top</p>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

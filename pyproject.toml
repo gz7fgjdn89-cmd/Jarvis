@@ -15,6 +15,13 @@ dependencies = [
 
 [project.optional-dependencies]
 screen = ["mss>=9.0"]
+desktop = [
+  "pywebview>=5.0",
+  "pyttsx3>=2.90",
+]
+speech = [
+  "SpeechRecognition>=3.10",
+]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
@@ -22,6 +29,9 @@ jarvis = "jarvis.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+jarvis = ["desktop/ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
