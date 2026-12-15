@@ -59,17 +59,20 @@ pip install -e ".[windows]"
 
 Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
 
-## HUD clicks dead after Desktop launch (fixed)
+## HUD clicks dead / crash after Desktop launch (hardened)
 
-**Symptom:** Double-click Desktop icon (`.vbs` → `.bat` → `jarvis ui`) opens the HUD; TTS may still work; SEND / MIC / collapse / ↻ / text input do nothing.
+**Symptom:** Double-click Desktop icon (`.vbs` → `.bat` → `jarvis ui`) opens the HUD; TTS may still work; SEND / MIC / collapse / ↻ / text input do nothing — or the window crashes on open / describe / ↻.
 
-**Root cause (combined):**
+**Root causes (combined):**
 
-1. `easy_drag=True` on WebView2 can steal `mousedown` into a native window-move loop so the page never gets `click` (worse when the process is spawned from a **hidden** WScript/`cmd` parent with no console).
+1. `easy_drag=True` on WebView2 can steal `mousedown` into a native window-move loop so the page never gets `click` (worse when spawned from a **hidden** WScript/`cmd` parent).
 2. Default `text_select=False` blocks chat input editing.
-3. Loading the UI over `file://` made the js_api bridge flaky under that launch path; the HUD now serves itself over pywebview’s private HTTP server and focuses the window on start.
+3. `file://` UI made js_api flaky; long sync js_api calls (capture / VLM / `git fetch` / edge-tts) freeze or kill WebView2.
+4. Eager `pyttsx3`/SAPI init under `pythonw` + hidden VBS can hang before the window paints.
 
-**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, focus-on-ready. Pull / tap ↻ to get it.
+**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak; lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
+
+**Logs if it still fails:** `out\jarvis-launch.log` and `out\jarvis-ui.log`.
 
 ## Run from terminal (optional)
 

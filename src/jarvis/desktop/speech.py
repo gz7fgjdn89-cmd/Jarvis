@@ -38,6 +38,7 @@ class SpeechIO:
     def __init__(self, cfg: dict[str, Any] | None = None) -> None:
         self.cfg = cfg or {}
         self._engine: Any = None
+        self._sapi_ready = False
         self._tts_provider = str(_tts_cfg(self.cfg).get("provider", "edge")).lower()
         self._edge_voice = str(
             _tts_cfg(self.cfg).get("edge_voice", "en-GB-RyanNeural")
@@ -49,9 +50,11 @@ class SpeechIO:
             )
         )
         self._rate = int(_tts_cfg(self.cfg).get("rate", 175))
-        self._init_tts()
+        # Do NOT call pyttsx3.init() here. Under pythonw + hidden .vbs launch,
+        # eager SAPI/COM init has hung or crashed the HUD before the window paints.
+        self._probe_edge_only()
 
-    def _init_tts(self) -> None:
+    def _probe_edge_only(self) -> None:
         if self._tts_provider == "stub":
             log.info("TTS stub forced by config")
             return
@@ -61,20 +64,24 @@ class SpeechIO:
 
                 log.info("TTS preferred: edge-tts voice=%s", self._edge_voice)
             except ImportError:
-                log.info("edge-tts not installed; will try SAPI/pyttsx3")
+                log.info("edge-tts not installed; will try SAPI/pyttsx3 on first speak")
                 if self._tts_provider == "edge":
                     self._tts_provider = "sapi"
-        if self._tts_provider in {"sapi", "auto", "edge"}:
-            try:
-                import pyttsx3
 
-                self._engine = pyttsx3.init()
-                self._engine.setProperty("rate", self._rate)
-                self._pick_sapi_voice()
-                log.info("TTS SAPI/pyttsx3 ready (fallback or primary)")
-            except Exception as exc:
-                log.info("SAPI/pyttsx3 unavailable (%s)", exc)
-                self._engine = None
+    def _ensure_sapi(self) -> None:
+        if self._sapi_ready or self._tts_provider == "stub":
+            return
+        self._sapi_ready = True
+        try:
+            import pyttsx3
+
+            self._engine = pyttsx3.init()
+            self._engine.setProperty("rate", self._rate)
+            self._pick_sapi_voice()
+            log.info("TTS SAPI/pyttsx3 ready (fallback or primary)")
+        except Exception as exc:
+            log.info("SAPI/pyttsx3 unavailable (%s)", exc)
+            self._engine = None
 
     def _pick_sapi_voice(self) -> None:
         if self._engine is None:
@@ -103,6 +110,7 @@ class SpeechIO:
                 return result
             log.info("edge-tts failed or missing; falling back (%s)", result.get("message"))
 
+        self._ensure_sapi()
         if self._engine is not None:
             try:
                 self._engine.say(text)
@@ -136,11 +144,25 @@ class SpeechIO:
             communicate = edge_tts.Communicate(text, self._edge_voice)
             await communicate.save(str(path))
 
+        def _run_async(coro: Any) -> None:
+            # Avoid asyncio.run() when a loop already exists (pywebview threads).
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop and loop.is_running():
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(asyncio.run, coro).result(timeout=120)
+            else:
+                asyncio.run(coro)
+
         path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
                 path = Path(tmp.name)
-            asyncio.run(_synthesize(path))
+            _run_async(_synthesize(path))
             self._play_mp3(path)
             return {
                 "ok": True,

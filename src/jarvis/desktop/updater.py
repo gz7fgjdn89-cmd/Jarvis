@@ -232,15 +232,29 @@ def schedule_ui_restart(delay_sec: float = 0.6) -> None:
             creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
                 subprocess, "DETACHED_PROCESS", 0x00000008
             )
+        # Prefer console python for relaunch so a failed restart is visible in logs;
+        # fall back to whatever sys.executable is (may be pythonw).
+        python = sys.executable
+        if sys.platform == "win32":
+            candidate = Path(sys.executable).with_name("python.exe")
+            if candidate.is_file():
+                python = str(candidate)
+        env = os.environ.copy()
+        env.setdefault("PYTHONUTF8", "1")
         try:
+            log_dir = root / "out"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "jarvis-ui.log"
+            log_fh = open(log_path, "a", encoding="utf-8")
             subprocess.Popen(
-                [sys.executable, "-m", "jarvis.cli", "ui"],
+                [python, "-m", "jarvis.cli", "ui"],
                 cwd=str(root),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=log_fh,
                 stdin=subprocess.DEVNULL,
                 creationflags=creationflags,
                 start_new_session=(sys.platform != "win32"),
+                env=env,
             )
         except Exception as exc:
             log.error("Failed to relaunch UI: %s", exc)

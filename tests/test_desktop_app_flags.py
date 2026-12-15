@@ -9,5 +9,21 @@ def test_app_py_disables_easy_drag_and_enables_text_select():
     assert "easy_drag=False" in text
     assert "text_select=True" in text
     assert "http_server=True" in text
+    assert "private_mode" in text
+    assert "edgechromium" in text
+    assert "jarvis-ui.log" in text
     # Must not reintroduce the click-stealing kwarg (ignore comments).
     assert "easy_drag=True," not in text and "easy_drag = True" not in text
+
+
+def test_launcher_bat_logs_and_prefers_pythonw():
+    bat = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows"
+        / "launch-jarvis.bat"
+    )
+    text = bat.read_text(encoding="ascii")
+    assert "pythonw.exe" in text
+    assert "jarvis-launch.log" in text
+    assert "Git\\cmd" in text
