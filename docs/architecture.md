@@ -11,6 +11,10 @@ Trigger → CaptureProvider → ContextPacket
 
 Arm path (stub now):
   SkillCommand → SafetyGate → SimulatedArm (+ KinematicsAdapter)
+
+Desktop path (Windows type/click):
+  HUD phrase → parse_desktop_intent → DesktopSafetyGate → pyautogui / stub
+  (dry_run + require_confirm in configs/safety.yaml desktop:)
 ```
 
 See plan: project store `plans/jarvis-feasibility.plan.md`.

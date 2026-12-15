@@ -49,5 +49,8 @@ def test_boot_overlay_markup_and_guards():
     assert "jarvisForceInteractive" in js
     assert "finishBootOverlay" in js
     assert "Analyzing…" in js
+    assert 'id="desktop-confirm"' in html
+    assert "showDesktopConfirm" in js
+    assert "confirm_desktop_action" in js
     assert "focus retry" in app_py or "Timer" in app_py
     assert "jarvisBridgeReady" in app_py

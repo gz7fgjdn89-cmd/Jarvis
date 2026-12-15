@@ -101,6 +101,32 @@ jarvis ui
 
 CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis update --confirm-dirty`.
 
+## Desktop automation (type / search / click)
+
+Jarvis can drive the focused Windows desktop with **pyautogui** (keyboard/mouse) when you ask in the HUD:
+
+| Say… | Effect |
+|------|--------|
+| `type "hello" in chrome` | Focus a Chrome window, type the text |
+| `search for cats` | Focus browser → Ctrl+L → type query → Enter |
+| `focus edge` | Bring Microsoft Edge to the foreground |
+| `click at 400, 300` | Left-click screen coordinates |
+| `click address bar` | Ctrl+L (safe browser heuristic) |
+
+**Safety (defaults in `configs/safety.yaml` → `desktop:`):**
+
+- `dry_run: true` — logs the plan, does **not** move the mouse/keyboard (CI and first-run safe).
+- `require_confirm: true` — when you set `dry_run: false`, the HUD shows **Confirm / Cancel** before live input.
+- Never escalates privileges (no Win/UAC/`runas` hotkeys). pyautogui **FAILSAFE** stays on (fling mouse to a screen corner to abort).
+
+```powershell
+jarvis desktop "type hello in chrome"          # dry-run by default
+jarvis desktop "search for cats"
+jarvis desktop --action click --x 100 --y 200
+```
+
+Live input: set `desktop.dry_run: false`, reinstall `pip install -e ".[windows]"` (includes pyautogui), then Confirm in the HUD (or `jarvis desktop … --confirm`).
+
 ## Screen ask (describe what’s on screen)
 
 1. Set capture to `mss` or `auto` (see above). HUD screen-asks also try `auto` even if YAML still says `stub`.
@@ -156,6 +182,8 @@ Minimized / GPU-protected apps may yield a blank frame — WinRT Graphics Captur
 | `Starting Ollama…` | Auto-start `ollama serve` / Ollama app |
 | `Pulling model…` | First-time / missing VL model pull |
 | `Analyzing…` | Local / outsource vision describe |
+| `Typing…` / `Acting…` | Desktop type / click / search |
+| `Confirm action` | Live desktop action waiting for HUD Confirm |
 | `Talking to Grok…` | Outsource keyword / escalation path |
 | `Speaking…` | TTS |
 | `Listening…` | Mic STT |
