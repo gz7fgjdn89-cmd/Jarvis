@@ -5,14 +5,34 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from jarvis.capture.base import CaptureTarget
 from jarvis.capture.stub import StubCaptureProvider
 from jarvis.core.types import ContextPacket
 
 log = logging.getLogger(__name__)
 
 
+def target_from_config(cfg: dict[str, Any] | None = None) -> CaptureTarget:
+    """Build CaptureTarget from configs/capture.yaml (full desktop or window)."""
+    cfg = cfg or {}
+    mode = str(cfg.get("default_target") or cfg.get("default_roi") or "full")
+    win = cfg.get("window") or {}
+    hwnd = win.get("hwnd")
+    return CaptureTarget(
+        mode=mode,
+        title_contains=(win.get("title_contains") or None) or None,
+        hwnd=int(hwnd) if hwnd is not None else None,
+        allow_background=bool(win.get("allow_background", True)),
+    )
+
+
 class MssCaptureProvider:
-    """Best-effort screen grab via mss when installed and a display exists."""
+    """Best-effort screen grab via mss when installed and a display exists.
+
+    Full-desktop path works today. Window / background-window targeting needs a
+    Windows Graphics Capture (or HWND) backend — stubbed in config/interface;
+    mss alone cannot reliably grab a non-foreground window.
+    """
 
     name = "mss"
 
@@ -20,7 +40,16 @@ class MssCaptureProvider:
         self.output_dir = output_dir or Path("out/captures")
         self.max_width = max_width
 
-    def capture(self) -> ContextPacket:
+    def capture(self, target: CaptureTarget | None = None) -> ContextPacket:
+        target = target or CaptureTarget()
+        if target.mode == "window":
+            log.warning(
+                "window/background capture requested (title=%r hwnd=%s allow_background=%s) "
+                "but mss provider only grabs full monitor — Windows Graphics Capture TBD",
+                target.title_contains,
+                target.hwnd,
+                target.allow_background,
+            )
         try:
             import mss
             from PIL import Image
@@ -40,18 +69,18 @@ class MssCaptureProvider:
             img = img.resize((self.max_width, int(img.height * ratio)))
         img.save(path)
         log.info("screen capture saved to %s (%sx%s)", path, img.width, img.height)
-        log.info(
-            "OS permissions: macOS needs Screen Recording; "
-            "Windows may prompt for capture consent; "
-            "Linux Wayland needs xdg-desktop-portal/PipeWire"
-        )
         return ContextPacket(
             source=self.name,
             width=img.width,
             height=img.height,
             image_path=path,
-            note=f"platform={sys.platform}",
-            meta={"provider": self.name, "platform": sys.platform},
+            note=f"platform={sys.platform}; target={target.mode}",
+            meta={
+                "provider": self.name,
+                "platform": sys.platform,
+                "target_mode": target.mode,
+                "allow_background": target.allow_background,
+            },
         )
 
 
@@ -65,7 +94,12 @@ def build_capture_provider(cfg: dict[str, Any] | None = None):
     if provider == "stub":
         return StubCaptureProvider(output_dir=out)
 
-    if provider in {"mss", "screen", "portal"}:
+    if provider in {"mss", "screen", "portal", "windows_graphics_capture"}:
+        if provider == "windows_graphics_capture":
+            log.warning(
+                "windows_graphics_capture not implemented yet; "
+                "using mss full-desktop fallback (window target still stubbed)"
+            )
         try:
             import mss  # noqa: F401
 

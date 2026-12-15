@@ -40,8 +40,9 @@ pytest
 
 ## Capture / OS
 
-- Default provider: `stub` (CI-safe).
-- Real grab: `mss` optional extra; macOS Screen Recording, Windows capture consent, Linux Wayland portals.
+- Phase 1 targets: **full desktop** and a **specific window in the background** (`configs/capture.yaml`: `default_target`, `window.*`, `watch.target`).
+- `CaptureTarget` + `target_from_config()` wire the contract; Windows Graphics Capture for true background HWND is TBD (mss = full monitor only).
+- Default provider: `stub` (CI-safe). Optional: `mss` / future `windows_graphics_capture`.
 
 ## Suggested local models (this host: RX 5700 ~8 GB VRAM)
 

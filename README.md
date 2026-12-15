@@ -31,6 +31,6 @@ See `AGENTS.md` and `docs/architecture.md`. Config lives in `configs/` (`routing
 
 ## Optional later
 
-- Screen capture: `pip install -e ".[screen]"` and set `configs/capture.yaml` `provider: mss` (OS permissions apply).
+- Screen capture: `configs/capture.yaml` supports `full` desktop and `window` (background) targets via `CaptureTarget`. Real grab later: `mss` (full monitor) or Windows Graphics Capture (HWND).
 - Local VLM (later; no install guide in this PR): prefer llama.cpp **Vulkan** with `qwen3-vl:4b` (or `qwen3-vl:2b` if VRAM is tight). Ollama Vulkan is optional if it binds to the RX 5700. Set `configs/routing.yaml` accordingly.
 - Grok: set `XAI_API_KEY` and `grok.provider: xai` when the API surface is confirmed.

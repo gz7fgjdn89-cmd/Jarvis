@@ -1,4 +1,6 @@
 from jarvis.arm.sim import SimulatedArm
+from jarvis.capture.base import CaptureTarget
+from jarvis.capture.screen import target_from_config
 from jarvis.capture.stub import StubCaptureProvider
 from jarvis.cli import cmd_smoke
 from jarvis.core.types import SkillCommand, SkillName
@@ -10,6 +12,34 @@ def test_stub_capture(tmp_path):
     assert packet.image_path is not None
     assert packet.image_path.exists()
     assert packet.width == 640
+
+
+def test_window_target_stub(tmp_path):
+    target = CaptureTarget(
+        mode="window",
+        title_contains="Blender",
+        allow_background=True,
+    )
+    packet = StubCaptureProvider(output_dir=tmp_path).capture(target)
+    assert packet.meta["target_mode"] == "window"
+    assert packet.meta["allow_background"] is True
+    assert packet.meta["title_contains"] == "Blender"
+
+
+def test_target_from_config():
+    t = target_from_config(
+        {
+            "default_target": "window",
+            "window": {
+                "title_contains": "Notion",
+                "allow_background": True,
+                "hwnd": None,
+            },
+        }
+    )
+    assert t.mode == "window"
+    assert t.title_contains == "Notion"
+    assert t.allow_background is True
 
 
 def test_routing_local_and_outsource():
