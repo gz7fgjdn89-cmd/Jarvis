@@ -70,6 +70,22 @@ def cmd_smoke(_: argparse.Namespace) -> int:
     bad = arm.execute(SkillCommand(SkillName.MOVE_TO, x=9.0, y=0.0, z=0.1))
     print(f"arm(limit check): ok={bad.ok} {bad.message}")
 
+    from jarvis.desktop.automation import DesktopAutomation
+    from jarvis.desktop.intent import parse_desktop_intent
+
+    desk = DesktopAutomation(safety)
+    desk_intent = parse_desktop_intent('type "smoke" in chrome')
+    assert desk_intent is not None
+    desk_result = desk.execute(desk_intent)
+    print(
+        f"desktop: ok={desk_result.ok} dry_run={desk_result.dry_run} "
+        f"{desk_result.message}"
+    )
+    audit.record(
+        "desktop",
+        {"ok": desk_result.ok, "message": desk_result.message},
+    )
+
     print("smoke OK")
     return 0
 
@@ -98,6 +114,35 @@ def cmd_arm(args: argparse.Namespace) -> int:
     cmd = SkillCommand(name, x=args.x, y=args.y, z=args.z)
     result = arm.execute(cmd)
     print(result)
+    return 0 if result.ok else 1
+
+
+def cmd_desktop(args: argparse.Namespace) -> int:
+    """Dry-run / live desktop focus·type·click·search (see configs/safety.yaml desktop)."""
+    from jarvis.desktop.automation import DesktopAutomation
+    from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
+
+    cfgs = load_configs()
+    auto = DesktopAutomation(cfgs["safety"])
+    if args.phrase:
+        intent = parse_desktop_intent(args.phrase)
+        if intent is None:
+            print(f"Could not parse desktop intent from: {args.phrase!r}")
+            return 2
+    else:
+        intent = DesktopIntent(
+            action=args.action,
+            text=args.text,
+            window_title=args.window,
+            x=args.x,
+            y=args.y,
+            heuristic=args.heuristic,
+        )
+    result = auto.execute(intent, confirmed=bool(args.confirm))
+    print(result)
+    if result.needs_confirm:
+        print("Re-run with --confirm for live input (never elevates privileges).")
+        return 2
     return 0 if result.ok else 1
 
 
@@ -168,6 +213,39 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--y", type=float, default=None)
     a.add_argument("--z", type=float, default=None)
     a.set_defaults(func=cmd_arm)
+
+    d = sub.add_parser(
+        "desktop",
+        help="Desktop automation: focus / type / click / search (pyautogui; dry-run by default)",
+    )
+    d.add_argument(
+        "phrase",
+        nargs="?",
+        default=None,
+        help='Natural phrase, e.g. \'type "hello" in chrome\' or \'search for cats\'',
+    )
+    d.add_argument(
+        "--action",
+        choices=["focus_window", "type_text", "click", "search"],
+        default="type_text",
+        help="Used when phrase is omitted",
+    )
+    d.add_argument("--text", default=None, help="Text to type / search query")
+    d.add_argument("--window", default=None, help="Window title substring (Chrome, Edge, …)")
+    d.add_argument("--x", type=int, default=None, help="Click X (screen coords)")
+    d.add_argument("--y", type=int, default=None, help="Click Y (screen coords)")
+    d.add_argument(
+        "--heuristic",
+        choices=["address_bar", "search_box"],
+        default=None,
+        help="Click heuristic instead of x,y",
+    )
+    d.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Confirm live input when desktop.dry_run is false",
+    )
+    d.set_defaults(func=cmd_desktop)
 
     u = sub.add_parser("ui", help="Always-on-top JARVIS HUD (needs pip install -e '.[desktop]')")
     u.set_defaults(func=cmd_ui)

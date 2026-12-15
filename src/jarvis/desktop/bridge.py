@@ -8,6 +8,8 @@ from typing import Any
 from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
 from jarvis.desktop.action_queue import ActionQueue
+from jarvis.desktop.automation import DesktopAutomation
+from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
 from jarvis.desktop.speech import SpeechIO
 from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
@@ -66,8 +68,12 @@ class JarvisBridge:
         self._updating = False
         self._update_lock = threading.Lock()
         self._actions = ActionQueue()
+        self._pending_desktop: DesktopIntent | None = None
         self.status.on_change(self._push_status)
         self.status.set("Idle")
+
+    def _desktop_automation(self) -> DesktopAutomation:
+        return DesktopAutomation(self._cfgs.get("safety"))
 
     def bind_window(self, window: Any) -> None:
         self.window = window
@@ -280,9 +286,9 @@ class JarvisBridge:
 
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
-        One chat turn: capture → local-first vision describe (and optional outsource).
+        One chat turn: desktop type/search/click when asked, else capture → describe.
         Chip: Watching… → Starting Ollama… / Pulling model… → Analyzing…
-        → optional Talking to Grok… → Idle.
+        → optional Talking to Grok… → Idle. Desktop path: Typing… / Confirm action.
         """
         try:
             return self._run_smoke_turn_inner(user_text)
@@ -297,10 +303,112 @@ class JarvisBridge:
                 "capture": None,
                 "target_mode": None,
                 "screen_ask": is_screen_ask(user_text or ""),
+                "desktop_action": False,
             }
+
+    def _run_desktop_turn(
+        self, intent: DesktopIntent, *, confirmed: bool = False
+    ) -> dict[str, Any]:
+        """Focus / type / click / search — respects safety dry_run + confirm."""
+        self.status.set("Typing…" if intent.action in ("type_text", "search") else "Acting…")
+        auto = self._desktop_automation()
+        result = auto.execute(intent, confirmed=confirmed)
+        if result.needs_confirm:
+            self._pending_desktop = intent
+            self.status.set("Confirm action")
+            return {
+                "ok": True,
+                "reply": (
+                    f"{result.message}\n"
+                    "Tap Confirm to send live keyboard/mouse input "
+                    "(never elevates privileges). Cancel to abort."
+                ),
+                "status": self.status.text,
+                "lane": "desktop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": True,
+                "needs_confirm": True,
+                "dry_run": result.dry_run,
+                "action_summary": intent.summary(),
+            }
+
+        self._pending_desktop = None
+        self.status.set("Idle")
+        note = ""
+        if result.dry_run and result.ok:
+            note = (
+                "\n(dry-run — set configs/safety.yaml desktop.dry_run: false "
+                "for live input; confirm still required by default)"
+            )
+        return {
+            "ok": result.ok,
+            "reply": f"{result.message}{note}",
+            "status": self.status.text,
+            "lane": "desktop",
+            "capture": None,
+            "target_mode": None,
+            "screen_ask": False,
+            "desktop_action": True,
+            "needs_confirm": False,
+            "dry_run": result.dry_run,
+            "detail": result.detail,
+            "action_summary": intent.summary(),
+        }
+
+    def confirm_desktop_action(self, confirm: bool = False) -> dict[str, Any]:
+        """HUD Confirm/Cancel for a pending live desktop action."""
+        pending = self._pending_desktop
+        if pending is None:
+            self.status.set("Idle")
+            return {
+                "ok": False,
+                "reply": "No desktop action waiting for confirmation.",
+                "status": "Idle",
+                "needs_confirm": False,
+                "desktop_action": True,
+            }
+        if not confirm:
+            self._pending_desktop = None
+            self.status.set("Idle")
+            return {
+                "ok": True,
+                "reply": f"Cancelled: {pending.summary()}",
+                "status": "Idle",
+                "needs_confirm": False,
+                "desktop_action": True,
+                "cancelled": True,
+            }
+        return self._run_desktop_turn(pending, confirmed=True)
+
+    def confirm_desktop_action_async(self, confirm: bool = False) -> dict[str, Any]:
+        do_confirm = bool(confirm)
+
+        def job() -> dict[str, Any]:
+            return self.confirm_desktop_action(confirm=do_confirm)
+
+        accepted = self._actions.submit(
+            "desktop",
+            job,
+            on_done=lambda result: self._push_js("jarvisOnDesktopConfirm", result),
+            coalesce_key="desktop-confirm",
+            reject_if_kinds=("update",),
+        )
+        if not accepted.get("accepted"):
+            return {**accepted, "status": self.status.text}
+        return {
+            "ok": True,
+            "accepted": True,
+            "status": self.status.text,
+        }
 
     def _run_smoke_turn_inner(self, user_text: str = "") -> dict[str, Any]:
         user_text = (user_text or "").strip()
+        desktop_intent = parse_desktop_intent(user_text)
+        if desktop_intent is not None:
+            return self._run_desktop_turn(desktop_intent, confirmed=False)
+
         screen_ask = is_screen_ask(user_text)
         capture_cfg = self._capture_cfg_for_turn(screen_ask)
         target = target_from_config(capture_cfg)

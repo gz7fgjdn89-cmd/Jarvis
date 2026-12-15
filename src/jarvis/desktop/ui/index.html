@@ -53,6 +53,14 @@
         </div>
       </div>
 
+      <div id="desktop-confirm" class="update-confirm" hidden>
+        <p id="desktop-confirm-msg">Run this desktop action live?</p>
+        <div class="update-confirm-actions">
+          <button id="btn-desktop-cancel" type="button">Cancel</button>
+          <button id="btn-desktop-yes" type="button">Confirm</button>
+        </div>
+      </div>
+
       <div class="hud-scan" aria-hidden="true"></div>
 
       <div id="messages" role="log" aria-live="polite"></div>
@@ -68,7 +76,7 @@
         />
         <button id="btn-send" type="button">SEND</button>
       </div>
-      <p class="hint">Local Vulkan VLM · capture → describe · Always on top</p>
+      <p class="hint">Local Vulkan VLM · type/search · capture → describe · Always on top</p>
     </div>
 
     <script src="app.js"></script>

@@ -19,7 +19,8 @@ jarvis capture
 jarvis route --workflow describe
 jarvis route --workflow image_to_3d
 jarvis arm move_to --x 0.05 --y 0.2 --z 0.1
-pip install -e ".[windows]"   # HUD + mss + edge-tts + STT
+jarvis desktop "type hello in chrome"   # dry-run desktop automation
+pip install -e ".[windows]"   # HUD + mss + edge-tts + STT + pyautogui
 jarvis ui
 jarvis speak "Systems online."
 jarvis install-shortcut       # Windows Desktop icon (once)
@@ -40,6 +41,7 @@ pytest
 
 - Keep `dry_run: true` until hardware + physical kill-switch are real.
 - `SafetyGate` enforces soft workspace limits, skill allowlist, rate limit, software e-stop.
+- Desktop automation (`jarvis.desktop.automation`) defaults to `desktop.dry_run: true` + `require_confirm`; never privilege escalation.
 - Do not add APIs that accept model-emitted joint arrays on `ArmController`.
 - Continuous screen **watch** must stay local-only (`configs/capture.yaml`).
 

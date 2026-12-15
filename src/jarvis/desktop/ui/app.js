@@ -12,6 +12,10 @@ const updateConfirm = document.getElementById("update-confirm");
 const updateConfirmMsg = document.getElementById("update-confirm-msg");
 const btnUpdateCancel = document.getElementById("btn-update-cancel");
 const btnUpdateYes = document.getElementById("btn-update-yes");
+const desktopConfirm = document.getElementById("desktop-confirm");
+const desktopConfirmMsg = document.getElementById("desktop-confirm-msg");
+const btnDesktopCancel = document.getElementById("btn-desktop-cancel");
+const btnDesktopYes = document.getElementById("btn-desktop-yes");
 const chip = document.getElementById("app-chip");
 
 let bridgeReady = false;
@@ -127,9 +131,23 @@ function hideUpdateConfirm() {
 }
 
 function showUpdateConfirm(message) {
+  hideDesktopConfirm();
   updateConfirmMsg.textContent =
     message || "Local changes present. Update anyway? (never force-resets your files)";
   updateConfirm.hidden = false;
+}
+
+function hideDesktopConfirm() {
+  if (desktopConfirm) desktopConfirm.hidden = true;
+}
+
+function showDesktopConfirm(message) {
+  hideUpdateConfirm();
+  if (desktopConfirmMsg) {
+    desktopConfirmMsg.textContent =
+      message || "Run this desktop action live? (never elevates privileges)";
+  }
+  if (desktopConfirm) desktopConfirm.hidden = false;
 }
 
 function setStatus(text) {
@@ -246,6 +264,12 @@ function finishTurn(result) {
   setTurnControlsDisabled(updateBusy);
   if (result) {
     if (result.status) setStatus(result.status);
+    if (result.needs_confirm && result.desktop_action) {
+      addMessage("jarvis", result.reply || result.action_summary || "Confirm desktop action?");
+      showDesktopConfirm(result.action_summary || result.reply);
+      // Keep composer usable for Cancel/Confirm; do not drain queue yet.
+      return;
+    }
     if (result.reply) {
       addMessage("jarvis", result.reply);
       pendingSpeak = speakLineFromReply(result.reply);
@@ -259,6 +283,44 @@ function finishTurn(result) {
   // Drain one-slot queue after the active turn completes.
   if (queued !== null && queued !== undefined && !updateBusy) {
     sendTurn(queued, { fromQueue: true });
+  }
+}
+
+window.jarvisOnDesktopConfirm = function jarvisOnDesktopConfirm(result) {
+  hideDesktopConfirm();
+  finishTurn(result || { ok: false, reply: "Desktop confirm failed.", status: "Idle" });
+};
+
+async function resolveDesktopConfirm(confirm) {
+  if (!requireInteractive()) return;
+  const bridge = await waitApi();
+  if (!bridge) {
+    hideDesktopConfirm();
+    addMessage("jarvis", "Bridge offline — cannot confirm desktop action.");
+    return;
+  }
+  hideDesktopConfirm();
+  turnBusy = true;
+  setTurnControlsDisabled(true);
+  setStatus(confirm ? "Acting…" : "Idle");
+  try {
+    if (typeof bridge.confirm_desktop_action_async === "function") {
+      const accepted = await bridge.confirm_desktop_action_async(Boolean(confirm));
+      if (accepted && accepted.accepted === false) {
+        turnBusy = false;
+        setTurnControlsDisabled(updateBusy);
+        addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
+        setStatus("Idle");
+      }
+      return;
+    }
+    const result = await bridge.confirm_desktop_action(Boolean(confirm));
+    finishTurn(result);
+  } catch (err) {
+    turnBusy = false;
+    setTurnControlsDisabled(updateBusy);
+    setStatus("Idle");
+    addMessage("jarvis", `Error: ${err}`);
   }
 }
 
@@ -605,6 +667,17 @@ btnUpdateYes.addEventListener("click", () => {
   setUpdateDisabled(true);
   runUpdate(true);
 });
+
+if (btnDesktopCancel) {
+  btnDesktopCancel.addEventListener("click", () => {
+    resolveDesktopConfirm(false);
+  });
+}
+if (btnDesktopYes) {
+  btnDesktopYes.addEventListener("click", () => {
+    resolveDesktopConfirm(true);
+  });
+}
 
 async function bootHud() {
   if (bootStarted) return;

@@ -14,3 +14,21 @@ allowlisted_skills:
   - grab
   - release
   - hold_position
+
+# Windows desktop automation (focus / type / click / search via pyautogui).
+# Keep dry_run true until you are ready for live keyboard/mouse input.
+# require_confirm: when dry_run is false, HUD asks before each live action.
+# Never escalates privileges (no Win/UAC/runas hotkeys).
+desktop:
+  enabled: true
+  dry_run: true
+  require_confirm: true
+  block_privilege_escalation: true
+  max_actions_per_minute: 20
+  type_interval_s: 0.02
+  allowlisted_actions:
+    - focus_window
+    - type_text
+    - click
+    - search
+    - hotkey

@@ -42,6 +42,7 @@ jarvis update --check-only
 
 - Always-on-top cyan HUD; collapse → status chip (`Watching…` / `Starting Ollama…` / `Pulling model…` / `Analyzing…` / `Speaking…` / update chips).
 - Ask **what's on screen?** → real capture + local Vulkan VLM; Jarvis **auto-starts Ollama** and ensures the VL model (one-time install: `docs/ollama.md`). Otherwise an honest outsource note (Grok premium chat ≠ API — needs `XAI_API_KEY`).
+- Ask **type "…" in chrome** / **search for …** → desktop automation (pyautogui; dry-run + confirm by default — see `docs/desktop.md`).
 - **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 - **Capture:** stub by default (CI); day-to-day use `mss`/`auto`; Windows HWND PrintWindow for one background window.
@@ -54,8 +55,9 @@ See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, 
 
 ## Safety
 
-- `configs/safety.yaml` defaults to `dry_run: true`.
+- `configs/safety.yaml` defaults to `dry_run: true` (arm + `desktop`).
 - Arm interface accepts **skills only** — no raw LLM joint streaming.
+- Desktop type/click never escalates privileges; live input needs Confirm when `desktop.dry_run: false`.
 - Physical desk kill-switch is required before any live hardware (SKU TBD).
 
 ## Optional later
