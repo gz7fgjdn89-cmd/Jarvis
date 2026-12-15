@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.python-version
+
+# Test / type / IDE
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.idea/
+.vscode/
+*.swp
+
+# Jarvis runtime
+out/**
+!out/.gitkeep
+*.png
+!tests/fixtures/**
+captures/
+.audit/
+configs/hardware.yaml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Models / local LLM caches (never commit)
+models/
+*.gguf
+*.bin

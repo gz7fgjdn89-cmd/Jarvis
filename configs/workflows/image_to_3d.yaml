@@ -1,0 +1,4 @@
+id: image_to_3d
+description: Specialist outsource for image-to-3D (stub until API chosen)
+preferred_lane: specialist:image_to_3d
+allow_outsource: true

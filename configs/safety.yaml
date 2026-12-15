@@ -1,0 +1,16 @@
+# Software safety — kept even when a physical desk kill-switch exists.
+dry_run: true
+require_confirm: false
+software_estop: false
+
+workspace_limits_m:
+  x: [-0.25, 0.25]
+  y: [-0.05, 0.35]
+  z: [0.02, 0.30]
+
+max_skill_rate_hz: 2.0
+allowlisted_skills:
+  - move_to
+  - grab
+  - release
+  - hold_position
