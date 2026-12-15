@@ -1,0 +1,30 @@
+# Speech I/O for the desktop HUD (Windows-first).
+#
+# TTS:
+#   edge  — Microsoft Edge neural voices via edge-tts (needs network).
+#           Default British male: en-GB-RyanNeural (alt: en-GB-ThomasNeural).
+#           Licensing: personal hobby use of Edge online TTS; do not redistribute
+#           voice binaries. Offline? set provider: sapi and install a UK voice pack.
+#   sapi  — local Windows SAPI5 via pyttsx3 (robotic; UK voice pack optional).
+#   stub  — log only (CI / no extras).
+tts:
+  provider: edge  # edge | sapi | stub
+  # Preferred neural voice when provider=edge
+  edge_voice: en-GB-RyanNeural
+  # Substrings matched against SAPI voice name/id (case-insensitive)
+  sapi_voice_prefer:
+    - en-GB
+    - British
+    - United Kingdom
+    - George
+    - Hazel
+    - Ryan
+  rate: 175
+
+# STT:
+#   auto — SpeechRecognition + sounddevice (preferred) or PyAudio mic if present.
+#   stub — no mic (CI default when extras missing).
+stt:
+  provider: auto  # auto | stub
+  timeout_s: 4.0
+  phrase_time_limit_s: 8.0

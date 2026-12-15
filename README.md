@@ -21,25 +21,27 @@ Expected: stub PNG under `out/captures/`, local + outsource route logs, dry-run 
 
 ## Desktop UI (Windows)
 
-Stack: **pywebview + HTML/CSS HUD** talking to the existing Python `jarvis` package (no separate Electron/Node app). Fits one venv on Ferdinand’s Windows box and reuses capture/routing stubs.
+Stack: **pywebview + HTML/CSS HUD** talking to the existing Python `jarvis` package (no separate Electron/Node app).
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
-pip install -e ".[dev,desktop]"
+pip install -e ".[dev,windows]"
+# Optional: configs\capture.yaml → provider: mss, default_target: window, title_contains: "Notepad"
 jarvis ui
+jarvis speak "Good evening, sir."
 ```
 
-- Always-on-top cyan HUD chat; collapse → tiny status chip (“Idle”, “Watching desktop…”, “Talking to Grok…”).
-- Avatar is an original SVG placeholder (not MCU artwork).
-- **Speech out:** `pyttsx3` → Windows SAPI5 when available.
-- **Speech in:** stub unless `SpeechRecognition` (+ mic) is installed; type otherwise.
+- Always-on-top cyan HUD; collapse → status chip (`Watching «…»…` / `Speaking…` / `Listening…`).
+- **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
+- **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
+- **Capture:** stub by default; `mss` full desktop; Windows HWND PrintWindow for one background window.
 
 See `docs/desktop.md`.
 
 ## Layout
 
-See `AGENTS.md` and `docs/architecture.md`. Config lives in `configs/` (`routing.yaml`, `capture.yaml`, `safety.yaml`). UI lives in `src/jarvis/desktop/`.
+See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`). UI: `src/jarvis/desktop/`.
 
 ## Safety
 
@@ -49,6 +51,6 @@ See `AGENTS.md` and `docs/architecture.md`. Config lives in `configs/` (`routing
 
 ## Optional later
 
-- Screen capture: `configs/capture.yaml` supports `full` desktop and `window` (background) targets via `CaptureTarget`. Real grab later: `mss` (full monitor) or Windows Graphics Capture (HWND).
-- Local VLM (later; no install guide in this PR): prefer llama.cpp **Vulkan** with `qwen3-vl:4b` (or `qwen3-vl:2b` if VRAM is tight). Ollama Vulkan is optional if it binds to the RX 5700. Set `configs/routing.yaml` accordingly.
+- Local VLM: llama.cpp **Vulkan** with `qwen3-vl:4b` (or `2b` if VRAM is tight).
 - Grok: set `XAI_API_KEY` and `grok.provider: xai` when the API surface is confirmed.
+- WinRT Windows Graphics Capture if PrintWindow fails for a target app.

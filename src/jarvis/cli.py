@@ -107,6 +107,15 @@ def cmd_ui(_: argparse.Namespace) -> int:
     return run_desktop()
 
 
+def cmd_speak(args: argparse.Namespace) -> int:
+    from jarvis.desktop.speech import SpeechIO
+
+    cfgs = load_configs()
+    result = SpeechIO(cfgs.get("speech")).speak(args.text)
+    print(result)
+    return 0 if result.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
     sub = p.add_subparsers(dest="command", required=True)
@@ -130,6 +139,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     u = sub.add_parser("ui", help="Always-on-top JARVIS HUD (needs pip install -e '.[desktop]')")
     u.set_defaults(func=cmd_ui)
+
+    sp = sub.add_parser("speak", help="Speak text via configured TTS (edge-tts / SAPI)")
+    sp.add_argument("text", help="Text to speak")
+    sp.set_defaults(func=cmd_speak)
 
     return p
 

@@ -1,4 +1,4 @@
-from jarvis.desktop.bridge import JarvisBridge
+from jarvis.desktop.bridge import JarvisBridge, _watching_label
 from jarvis.desktop.status import StatusBus
 
 
@@ -9,6 +9,11 @@ def test_status_bus():
     bus.set("Watching desktop…")
     assert bus.text == "Watching desktop…"
     assert seen[-1] == "Watching desktop…"
+
+
+def test_watching_label_window_and_desktop():
+    assert _watching_label("full", None) == "Watching desktop…"
+    assert "Notepad" in _watching_label("window", "Notepad")
 
 
 def test_smoke_turn_updates_status_and_routes():
@@ -31,3 +36,14 @@ def test_collapse_expand_without_window():
     bridge = JarvisBridge(window=None)
     assert bridge.collapse()["collapsed"] is True
     assert bridge.expand()["collapsed"] is False
+
+
+def test_speak_and_listen_return_to_idle():
+    bridge = JarvisBridge(window=None)
+    bridge.speech = type(bridge.speech)(
+        {"tts": {"provider": "stub"}, "stt": {"provider": "stub"}}
+    )
+    assert bridge.speak("Good evening")["stub"] is True
+    assert bridge.get_status() == "Idle"
+    assert bridge.listen()["stub"] is True
+    assert bridge.get_status() == "Idle"

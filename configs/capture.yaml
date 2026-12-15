@@ -1,5 +1,8 @@
 mode: on_demand  # on_demand | watch (watch stays local-only)
-provider: stub  # stub | mss | portal | windows_graphics_capture
+# stub = CI/smoke synthetic PNG
+# mss / auto = full desktop via mss; on Windows, window targets use HWND PrintWindow
+# windows_window = force HWND path only
+provider: stub  # stub | mss | auto | windows_window | portal | windows_graphics_capture
 # Target modes (Phase 1):
 #   full              — entire desktop / primary monitor
 #   window            — specific window (can be in background while user works elsewhere)
@@ -13,9 +16,10 @@ output_dir: out/captures
 # When default_target is window (or watch.target is window):
 window:
   # Prefer stable title match; hwnd filled at runtime once resolved on Windows
+  # Example: title_contains: "Notepad"  or  "Chrome"  or your IDE title substring
   title_contains: ""
   hwnd: null
-  # true = capture that window even when it is not foreground
+  # true = capture that window even when it is not foreground (PrintWindow)
   allow_background: true
 
 # Continuous watch: never upload every frame to cloud
