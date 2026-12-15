@@ -19,8 +19,9 @@ jarvis capture
 jarvis route --workflow describe
 jarvis route --workflow image_to_3d
 jarvis arm move_to --x 0.05 --y 0.2 --z 0.1
-pip install -e ".[desktop]"   # Windows HUD
+pip install -e ".[windows]"   # HUD + mss + edge-tts + STT
 jarvis ui
+jarvis speak "Systems online."
 pytest
 ```
 
@@ -43,8 +44,13 @@ pytest
 ## Capture / OS
 
 - Phase 1 targets: **full desktop** and a **specific window in the background** (`configs/capture.yaml`: `default_target`, `window.*`, `watch.target`).
-- `CaptureTarget` + `target_from_config()` wire the contract; Windows Graphics Capture for true background HWND is TBD (mss = full monitor only).
-- Default provider: `stub` (CI-safe). Optional: `mss` / future `windows_graphics_capture`.
+- Default provider: `stub` (CI-safe). On Windows with `provider: mss|auto` and `default_target: window`, factory uses **HWND PrintWindow** (`jarvis.capture.windows_window`); full desktop uses **mss**.
+- WinRT Graphics Capture remains a later upgrade if PrintWindow blanks a target app.
+
+## Speech
+
+- TTS: `edge-tts` British `en-GB-RyanNeural` (default) → SAPI5 `pyttsx3` fallback (`configs/speech.yaml`).
+- STT: SpeechRecognition + sounddevice (optional extra); stub without mic/extras.
 
 ## Suggested local models (this host: RX 5700 ~8 GB VRAM)
 

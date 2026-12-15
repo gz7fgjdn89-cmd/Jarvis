@@ -1,81 +1,285 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
+import tempfile
+import time
+from pathlib import Path
 from typing import Any
 
 log = logging.getLogger(__name__)
+
+
+def _tts_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = cfg or {}
+    return cfg.get("tts") or cfg
+
+
+def _stt_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = cfg or {}
+    return cfg.get("stt") or {}
 
 
 class SpeechIO:
     """
     Windows-friendly speech helpers.
 
-    TTS: prefers Windows SAPI via pyttsx3 (SAPI5) when available; otherwise logs.
-    STT: stub by default — real mic STT needs OS permissions / optional engines.
+    TTS (preferred → fallback):
+      1. edge-tts neural British voice (en-GB-RyanNeural) — needs network
+      2. pyttsx3 SAPI5 — prefer UK/British voice names if installed
+      3. stub log
+
+    STT:
+      SpeechRecognition + sounddevice (or PyAudio mic) → recognize_google;
+      stub when extras / mic missing (CI-safe).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, cfg: dict[str, Any] | None = None) -> None:
+        self.cfg = cfg or {}
         self._engine: Any = None
+        self._tts_provider = str(_tts_cfg(self.cfg).get("provider", "edge")).lower()
+        self._edge_voice = str(
+            _tts_cfg(self.cfg).get("edge_voice", "en-GB-RyanNeural")
+        )
+        self._sapi_prefer = list(
+            _tts_cfg(self.cfg).get(
+                "sapi_voice_prefer",
+                ["en-GB", "British", "United Kingdom", "George", "Hazel", "Ryan"],
+            )
+        )
+        self._rate = int(_tts_cfg(self.cfg).get("rate", 175))
         self._init_tts()
 
     def _init_tts(self) -> None:
-        try:
-            import pyttsx3
+        if self._tts_provider == "stub":
+            log.info("TTS stub forced by config")
+            return
+        if self._tts_provider in {"edge", "auto"}:
+            try:
+                import edge_tts  # noqa: F401
 
-            self._engine = pyttsx3.init()
-            # Prefer a clearer rate for HUD replies
-            self._engine.setProperty("rate", 175)
-            log.info("TTS ready via pyttsx3 (SAPI5 on Windows)")
-        except Exception as exc:
-            log.info("TTS stub only (%s) — install pyttsx3 for speech out", exc)
-            self._engine = None
+                log.info("TTS preferred: edge-tts voice=%s", self._edge_voice)
+            except ImportError:
+                log.info("edge-tts not installed; will try SAPI/pyttsx3")
+                if self._tts_provider == "edge":
+                    self._tts_provider = "sapi"
+        if self._tts_provider in {"sapi", "auto", "edge"}:
+            try:
+                import pyttsx3
+
+                self._engine = pyttsx3.init()
+                self._engine.setProperty("rate", self._rate)
+                self._pick_sapi_voice()
+                log.info("TTS SAPI/pyttsx3 ready (fallback or primary)")
+            except Exception as exc:
+                log.info("SAPI/pyttsx3 unavailable (%s)", exc)
+                self._engine = None
+
+    def _pick_sapi_voice(self) -> None:
+        if self._engine is None:
+            return
+        try:
+            voices = self._engine.getProperty("voices") or []
+        except Exception:
+            return
+        for prefer in self._sapi_prefer:
+            needle = prefer.lower()
+            for voice in voices:
+                name = f"{getattr(voice, 'name', '')} {getattr(voice, 'id', '')}".lower()
+                if needle in name:
+                    self._engine.setProperty("voice", voice.id)
+                    log.info("Selected SAPI voice: %s", getattr(voice, "name", voice.id))
+                    return
 
     def speak(self, text: str) -> dict[str, Any]:
         if not text.strip():
             return {"ok": False, "message": "empty text"}
-        if self._engine is None:
-            log.info("[TTS stub] would speak: %s", text)
+
+        provider = self._tts_provider
+        if provider in {"edge", "auto"}:
+            result = self._speak_edge(text)
+            if result.get("ok") and not result.get("stub"):
+                return result
+            log.info("edge-tts failed or missing; falling back (%s)", result.get("message"))
+
+        if self._engine is not None:
+            try:
+                self._engine.say(text)
+                self._engine.runAndWait()
+                return {
+                    "ok": True,
+                    "stub": False,
+                    "provider": "sapi",
+                    "message": "spoken",
+                }
+            except Exception as exc:
+                log.warning("SAPI TTS failed: %s", exc)
+                return {"ok": False, "message": str(exc), "provider": "sapi"}
+
+        log.info("[TTS stub] would speak: %s", text)
+        return {
+            "ok": True,
+            "stub": True,
+            "provider": "stub",
+            "message": f"TTS stub: {text[:120]}",
+            "platform": sys.platform,
+        }
+
+    def _speak_edge(self, text: str) -> dict[str, Any]:
+        try:
+            import edge_tts
+        except ImportError:
+            return {"ok": False, "stub": True, "message": "edge-tts not installed"}
+
+        async def _synthesize(path: Path) -> None:
+            communicate = edge_tts.Communicate(text, self._edge_voice)
+            await communicate.save(str(path))
+
+        path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                path = Path(tmp.name)
+            asyncio.run(_synthesize(path))
+            self._play_mp3(path)
             return {
                 "ok": True,
-                "stub": True,
-                "message": f"TTS stub: {text[:120]}",
-                "platform": sys.platform,
+                "stub": False,
+                "provider": "edge",
+                "voice": self._edge_voice,
+                "message": "spoken",
             }
-        try:
-            self._engine.say(text)
-            self._engine.runAndWait()
-            return {"ok": True, "stub": False, "message": "spoken"}
         except Exception as exc:
-            log.warning("TTS failed: %s", exc)
-            return {"ok": False, "message": str(exc)}
+            log.warning("edge-tts speak failed: %s", exc)
+            return {"ok": False, "message": str(exc), "provider": "edge"}
+        finally:
+            if path is not None:
+                try:
+                    path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
-    def listen_once(self, timeout_s: float = 4.0) -> dict[str, Any]:
-        """
-        Attempt one-shot STT. On Windows without mic/engine setup, returns a stub.
-        Optional: speech_recognition + pyaudio later.
-        """
+    def _play_mp3(self, path: Path) -> None:
+        """Play mp3 without extra deps on Windows; pygame optional elsewhere."""
+        if sys.platform == "win32":
+            # System.Windows.Media.MediaPlayer (PresentationCore)
+            uri = path.resolve().as_uri()
+            ps = (
+                "Add-Type -AssemblyName PresentationCore; "
+                f"$m = New-Object System.Windows.Media.MediaPlayer; "
+                f"$m.Open([Uri]'{uri}'); $m.Play(); "
+                "while ($m.NaturalDuration.HasTimeSpan -eq $false) { Start-Sleep -Milliseconds 50 }; "
+                "$sec = [Math]::Max(0.2, $m.NaturalDuration.TimeSpan.TotalSeconds + 0.15); "
+                "Start-Sleep -Seconds $sec; $m.Stop(); $m.Close()"
+            )
+            import subprocess
+
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return
+
         try:
-            import speech_recognition as sr  # type: ignore
+            import pygame
 
+            pygame.mixer.init()
+            pygame.mixer.music.load(str(path))
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                time.sleep(0.05)
+            pygame.mixer.music.unload()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Cannot play mp3 on {sys.platform}: {exc}. "
+                "On Windows this uses PowerShell MediaPlayer; elsewhere install pygame."
+            ) from exc
+
+    def listen_once(self, timeout_s: float | None = None) -> dict[str, Any]:
+        stt = _stt_cfg(self.cfg)
+        if str(stt.get("provider", "auto")).lower() == "stub":
+            return self._stt_stub("STT stub forced by config")
+
+        timeout = float(timeout_s if timeout_s is not None else stt.get("timeout_s", 4.0))
+        phrase_limit = float(stt.get("phrase_time_limit_s", 8.0))
+
+        try:
+            import speech_recognition as sr
+        except ImportError as exc:
+            return self._stt_stub(
+                f"SpeechRecognition not installed ({exc}); "
+                "pip install -e \".[speech]\" or type in the HUD"
+            )
+
+        audio = self._record_audio(sr, timeout=timeout, phrase_limit=phrase_limit)
+        if audio is None:
+            return self._stt_stub(
+                "No mic backend (install sounddevice or PyAudio) — type instead"
+            )
+
+        try:
+            text = sr.Recognizer().recognize_google(audio)
+            return {"ok": True, "stub": False, "text": text, "provider": "google"}
+        except Exception as exc:
+            log.info("STT recognition failed: %s", exc)
+            return {
+                "ok": False,
+                "stub": False,
+                "text": "",
+                "message": f"Could not recognize speech: {exc}",
+            }
+
+    def _record_audio(
+        self, sr: Any, *, timeout: float, phrase_limit: float
+    ) -> Any | None:
+        # Prefer sounddevice (reliable wheels on Windows)
+        try:
+            import io
+            import wave
+
+            import sounddevice as sd
+
+            sample_rate = 16_000
+            # Fixed-length capture (no VAD yet); keep short for HUD mic button UX.
+            seconds = max(1.0, min(float(phrase_limit), float(timeout) + 2.0))
+            log.info("STT recording via sounddevice (%.1fs)", seconds)
+            frames = int(sample_rate * seconds)
+            recording = sd.rec(
+                frames, samplerate=sample_rate, channels=1, dtype="int16"
+            )
+            sd.wait()
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(recording.tobytes())
+            buf.seek(0)
+            with sr.AudioFile(buf) as source:
+                return sr.Recognizer().record(source)
+        except Exception as exc:
+            log.info("sounddevice STT path unavailable (%s); trying PyAudio mic", exc)
+
+        try:
             recognizer = sr.Recognizer()
             with sr.Microphone() as source:
                 recognizer.adjust_for_ambient_noise(source, duration=0.3)
-                audio = recognizer.listen(source, timeout=timeout_s, phrase_time_limit=8)
-            # Windows: try Google free endpoint only if network OK — keep optional
-            try:
-                text = recognizer.recognize_google(audio)
-            except Exception:
-                text = recognizer.recognize_sphinx(audio) if hasattr(recognizer, "recognize_sphinx") else ""
-            return {"ok": True, "stub": False, "text": text}
+                return recognizer.listen(
+                    source, timeout=timeout, phrase_time_limit=phrase_limit
+                )
         except Exception as exc:
-            log.info("STT stub (%s) — click mic returns placeholder for smoke", exc)
-            return {
-                "ok": True,
-                "stub": True,
-                "text": "",
-                "message": (
-                    "STT stub: grant mic access and install SpeechRecognition "
-                    "(+ PyAudio) for live dictation on Windows"
-                ),
-            }
+            log.info("PyAudio mic STT unavailable (%s)", exc)
+            return None
+
+    @staticmethod
+    def _stt_stub(message: str) -> dict[str, Any]:
+        log.info("STT stub: %s", message)
+        return {
+            "ok": True,
+            "stub": True,
+            "text": "",
+            "message": message,
+            "provider": "stub",
+        }

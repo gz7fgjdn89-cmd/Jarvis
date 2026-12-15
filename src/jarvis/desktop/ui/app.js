@@ -15,6 +15,10 @@ function setStatus(text) {
   chipStatus.textContent = t;
 }
 
+window.jarvisOnStatus = function jarvisOnStatus(text) {
+  setStatus(text);
+};
+
 function addMessage(role, text) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
@@ -126,7 +130,7 @@ window.addEventListener("pywebviewready", async () => {
   setStatus(status);
   addMessage(
     "jarvis",
-    "Online. Local-first stubs ready.\nTry: “watch desktop” or “ask grok about this”."
+    "Online. British TTS + window capture when configured.\nTry: “watch desktop” or “ask grok about this” — or tap the mic."
   );
 });
 

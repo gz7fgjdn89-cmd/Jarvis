@@ -26,4 +26,5 @@ def load_configs(config_dir: Path | None = None) -> dict[str, dict[str, Any]]:
         "routing": load_yaml(root / "routing.yaml"),
         "capture": load_yaml(root / "capture.yaml"),
         "safety": load_yaml(root / "safety.yaml"),
+        "speech": load_yaml(root / "speech.yaml"),
     }

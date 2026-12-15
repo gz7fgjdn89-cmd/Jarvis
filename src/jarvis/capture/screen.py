@@ -29,9 +29,8 @@ def target_from_config(cfg: dict[str, Any] | None = None) -> CaptureTarget:
 class MssCaptureProvider:
     """Best-effort screen grab via mss when installed and a display exists.
 
-    Full-desktop path works today. Window / background-window targeting needs a
-    Windows Graphics Capture (or HWND) backend — stubbed in config/interface;
-    mss alone cannot reliably grab a non-foreground window.
+    Full-desktop path. For mode=window on Windows, prefer WindowsWindowCaptureProvider
+    (PrintWindow) — mss alone cannot reliably grab a covered/background window.
     """
 
     name = "mss"
@@ -44,11 +43,10 @@ class MssCaptureProvider:
         target = target or CaptureTarget()
         if target.mode == "window":
             log.warning(
-                "window/background capture requested (title=%r hwnd=%s allow_background=%s) "
-                "but mss provider only grabs full monitor — Windows Graphics Capture TBD",
+                "mss provider used for window target (title=%r hwnd=%s); "
+                "prefer windows_window / factory auto-route on Windows",
                 target.title_contains,
                 target.hwnd,
-                target.allow_background,
             )
         try:
             import mss
@@ -84,8 +82,35 @@ class MssCaptureProvider:
         )
 
 
+class _RoutingCaptureProvider:
+    """Route window targets to HWND capture on Windows; otherwise mss/stub."""
+
+    name = "routing"
+
+    def __init__(
+        self,
+        *,
+        window_provider: Any | None,
+        desktop_provider: Any,
+        configured_name: str,
+    ) -> None:
+        self._window = window_provider
+        self._desktop = desktop_provider
+        self.name = configured_name
+
+    def capture(self, target: CaptureTarget | None = None) -> ContextPacket:
+        target = target or CaptureTarget()
+        if (
+            target.mode == "window"
+            and self._window is not None
+            and (target.title_contains or target.hwnd is not None)
+        ):
+            return self._window.capture(target)
+        return self._desktop.capture(target)
+
+
 def build_capture_provider(cfg: dict[str, Any] | None = None):
-    """Factory: stub by default; mss when configured and available."""
+    """Factory: stub by default; real mss/window when configured."""
     cfg = cfg or {}
     provider = str(cfg.get("provider", "stub")).lower()
     out = Path(cfg.get("output_dir", "out/captures"))
@@ -94,19 +119,51 @@ def build_capture_provider(cfg: dict[str, Any] | None = None):
     if provider == "stub":
         return StubCaptureProvider(output_dir=out)
 
-    if provider in {"mss", "screen", "portal", "windows_graphics_capture"}:
+    window_provider = None
+    if provider in {
+        "mss",
+        "screen",
+        "portal",
+        "windows_graphics_capture",
+        "windows_window",
+        "auto",
+    }:
+        if sys.platform == "win32":
+            from jarvis.capture.windows_window import build_windows_window_provider
+
+            window_provider = build_windows_window_provider(out, max_w)
+
+        if provider == "windows_window":
+            if window_provider is not None:
+                return window_provider
+            log.warning("windows_window requested off Windows; falling back to stub")
+            return StubCaptureProvider(output_dir=out)
+
         if provider == "windows_graphics_capture":
-            log.warning(
-                "windows_graphics_capture not implemented yet; "
-                "using mss full-desktop fallback (window target still stubbed)"
+            log.info(
+                "windows_graphics_capture: using PrintWindow HWND path for window "
+                "targets; mss for full desktop (WinRT Graphics Capture TBD)"
             )
+
         try:
             import mss  # noqa: F401
 
-            return MssCaptureProvider(output_dir=out, max_width=max_w)
+            desktop = MssCaptureProvider(output_dir=out, max_width=max_w)
         except ImportError:
             log.warning("mss not installed; falling back to stub capture")
+            if window_provider is not None:
+                return _RoutingCaptureProvider(
+                    window_provider=window_provider,
+                    desktop_provider=StubCaptureProvider(output_dir=out),
+                    configured_name="windows_window+stub",
+                )
             return StubCaptureProvider(output_dir=out)
+
+        return _RoutingCaptureProvider(
+            window_provider=window_provider,
+            desktop_provider=desktop,
+            configured_name=provider,
+        )
 
     log.warning("unknown capture provider %r; using stub", provider)
     return StubCaptureProvider(output_dir=out)
