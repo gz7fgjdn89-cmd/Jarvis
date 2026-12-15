@@ -40,13 +40,13 @@ jarvis speak "Good evening, sir."
 jarvis update --check-only
 ```
 
-- Always-on-top cyan HUD; collapse → status chip (`Watching…` / `Analyzing…` / `Speaking…` / update chips).
-- Ask **what's on screen?** → real capture + local Vulkan VLM when available; otherwise an honest outsource note (Grok premium chat ≠ API — needs `XAI_API_KEY`).
+- Always-on-top cyan HUD; collapse → status chip (`Watching…` / `Starting Ollama…` / `Pulling model…` / `Analyzing…` / `Speaking…` / update chips).
+- Ask **what's on screen?** → real capture + local Vulkan VLM; Jarvis **auto-starts Ollama** and ensures the VL model (one-time install: `docs/ollama.md`). Otherwise an honest outsource note (Grok premium chat ≠ API — needs `XAI_API_KEY`).
 - **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 - **Capture:** stub by default (CI); day-to-day use `mss`/`auto`; Windows HWND PrintWindow for one background window.
 
-See `docs/desktop.md`.
+See `docs/desktop.md` and `docs/ollama.md`.
 
 ## Layout
 
@@ -60,6 +60,6 @@ See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, 
 
 ## Optional later
 
-- Local VLM: llama.cpp **Vulkan** with `qwen3-vl:4b` (or `2b` if VRAM is tight).
+- Local VLM: install Ollama once (`docs/ollama.md`) — Jarvis starts it on describe; or llama.cpp **Vulkan** with `qwen3-vl:4b` (or `2b` if VRAM is tight).
 - Grok: set `XAI_API_KEY` and `grok.provider: xai` when the API surface is confirmed.
 - WinRT Windows Graphics Capture if PrintWindow fails for a target app.

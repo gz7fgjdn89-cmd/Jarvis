@@ -26,18 +26,7 @@ def image_data_url(path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def http_json(
-    url: str,
-    payload: dict[str, Any],
-    *,
-    headers: dict[str, str] | None = None,
-    timeout: float = 120.0,
-) -> dict[str, Any]:
-    body = json.dumps(payload).encode("utf-8")
-    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if headers:
-        req_headers.update(headers)
-    request = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+def _read_json_response(url: str, request: urllib.request.Request, timeout: float) -> dict[str, Any]:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
@@ -50,6 +39,34 @@ def http_json(
     if not isinstance(parsed, dict):
         raise RuntimeError(f"unexpected JSON from {url}")
     return parsed
+
+
+def http_json(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 120.0,
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    request = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    return _read_json_response(url, request, timeout)
+
+
+def http_get_json(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    request = urllib.request.Request(url, headers=req_headers, method="GET")
+    return _read_json_response(url, request, timeout)
 
 
 def probe_url(url: str, timeout: float = 1.5) -> bool:

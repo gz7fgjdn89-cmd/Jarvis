@@ -14,9 +14,19 @@ local:
   provider: stub  # stub | auto | ollama | llama_cpp
   vlm_model: qwen3-vl:4b          # primary
   vlm_model_safe: qwen3-vl:2b     # tighter VRAM / watch loop
+  # Tried in order after vlm_model when ensuring / pulling for describe.
+  vlm_model_fallbacks:
+    - qwen2.5vl:3b
+    - qwen2.5-vl:3b
+    - qwen3-vl:2b
   router_model: qwen2.5:1.5b      # prefer CPU; do not load a second VLM
   # Avoid qwen3-vl:8b as default on this GPU
   ollama_host: http://127.0.0.1:11434
+  # When describe runs: start Ollama if 11434 is down; pull VL model if missing.
+  ollama_autostart: true
+  ollama_auto_pull: true
+  ollama_start_timeout_sec: 60
+  ollama_pull_timeout_sec: 600
   llama_cpp_host: http://127.0.0.1:8080
   timeout_sec: 120
 

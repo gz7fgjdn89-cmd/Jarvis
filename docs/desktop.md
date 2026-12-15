@@ -32,13 +32,17 @@ default_target: full
 #   title_contains: "Notepad"
 ```
 
-For a local vision model on the **RX 5700** (Vulkan, not CUDA), edit `configs\routing.yaml`:
+For a local vision model on the **RX 5700** (Vulkan, not CUDA), install **Ollama once** (see [`docs/ollama.md`](ollama.md)), then optionally edit `configs\routing.yaml`:
 
 ```yaml
 local:
   provider: auto   # or ollama | llama_cpp
   vlm_model: qwen3-vl:4b
+  ollama_autostart: true   # start serve if :11434 is down
+  ollama_auto_pull: true   # pull VL model if missing
 ```
+
+You do **not** need to open the Ollama app every day — describe auto-starts it.
 
 ## Every time (no terminal)
 
@@ -98,11 +102,9 @@ CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis u
 ## Screen ask (describe what’s on screen)
 
 1. Set capture to `mss` or `auto` (see above). HUD screen-asks also try `auto` even if YAML still says `stub`.
-2. Start a local VLM if you have one:
-   - **llama.cpp Vulkan** listening at `http://127.0.0.1:8080` (preferred on RX 5700), or
-   - **Ollama Vulkan** at `http://127.0.0.1:11434` with `qwen3-vl:4b` (or `2b` if VRAM is tight).
-3. In the HUD type: `what's on screen?` or `describe` or `watch desktop` → chip shows **Watching…** then **Analyzing…**.
-4. If no local VLM is up, Jarvis escalates with an **honest** message: Grok/X **premium chat is not an API**. Real cloud vision needs `XAI_API_KEY` and `grok.provider: xai` in `configs/routing.yaml`.
+2. One-time: install **Ollama** ([`docs/ollama.md`](ollama.md)). Optional alternative: **llama.cpp Vulkan** at `http://127.0.0.1:8080`.
+3. In the HUD type: `what's on screen?` or `describe` or `watch desktop` → chip **Watching…**, then as needed **Starting Ollama…** / **Pulling model…**, then **Analyzing…**.
+4. If no local VLM is available (Ollama not installed and llama.cpp down), Jarvis replies with an **honest** message: Grok/X **premium chat is not an API**. Real cloud vision needs `XAI_API_KEY` and `grok.provider: xai` in `configs/routing.yaml`.
 
 ```powershell
 jarvis capture
@@ -149,6 +151,8 @@ Minimized / GPU-protected apps may yield a blank frame — WinRT Graphics Captur
 |------|------|
 | `Idle` | Resting |
 | `Watching…` / `Watching «title»…` | Capture |
+| `Starting Ollama…` | Auto-start `ollama serve` / Ollama app |
+| `Pulling model…` | First-time / missing VL model pull |
 | `Analyzing…` | Local / outsource vision describe |
 | `Talking to Grok…` | Outsource keyword / escalation path |
 | `Speaking…` | TTS |

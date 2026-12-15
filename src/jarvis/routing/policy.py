@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from jarvis.core.types import ContextPacket, RouteDecision
 from jarvis.routing.grok import GrokRouter
@@ -10,13 +10,20 @@ from jarvis.specialists.image_to_3d import ImageTo3DSpecialist
 
 log = logging.getLogger(__name__)
 
+StatusFn = Callable[[str], None]
+
 
 class RoutingOrchestrator:
     """Applies local-first policy, then dispatches to lane implementations."""
 
-    def __init__(self, routing_cfg: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        routing_cfg: dict[str, Any] | None = None,
+        *,
+        on_status: StatusFn | None = None,
+    ) -> None:
         self.cfg = routing_cfg or {}
-        self.local = LocalVlmRouter(self.cfg.get("local"))
+        self.local = LocalVlmRouter(self.cfg.get("local"), on_status=on_status)
         self.grok = GrokRouter(self.cfg.get("grok"))
         self.image_to_3d = ImageTo3DSpecialist(
             (self.cfg.get("specialists") or {}).get("image_to_3d")

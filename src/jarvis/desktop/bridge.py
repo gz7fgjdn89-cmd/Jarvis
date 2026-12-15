@@ -280,7 +280,8 @@ class JarvisBridge:
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
         One chat turn: capture → local-first vision describe (and optional outsource).
-        Chip: Watching… → Analyzing… → optional Talking to Grok… → Idle.
+        Chip: Watching… → Starting Ollama… / Pulling model… → Analyzing…
+        → optional Talking to Grok… → Idle.
         """
         try:
             return self._run_smoke_turn_inner(user_text)
@@ -331,7 +332,10 @@ class JarvisBridge:
             self.status.set(_watching_label(target.mode, str(title_meta)))
 
         self.status.set("Analyzing…")
-        router = RoutingOrchestrator(self._routing_cfg_for_turn(screen_ask))
+        router = RoutingOrchestrator(
+            self._routing_cfg_for_turn(screen_ask),
+            on_status=self.status.set,
+        )
         decision = router.decide(packet, workflow_id="describe")
 
         reply_bits: list[str] = []
