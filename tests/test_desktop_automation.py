@@ -251,7 +251,8 @@ def test_bridge_confirm_flow_for_live(monkeypatch):
         lambda **_k: StubBackend(),
     )
     monkeypatch.setattr(bridge, "_reload_safety_cfg", lambda: None)
-    pending = bridge.run_smoke_turn("search for quantum")
+    # Host type still uses confirm; HUD "search for …" goes to brain web_search.
+    pending = bridge.run_smoke_turn('type "quantum" in chrome')
     assert pending["needs_confirm"] is True
     assert bridge._pending_desktop is not None
     cancelled = bridge.confirm_desktop_action(confirm=False)

@@ -8,9 +8,9 @@ Blueprint rebuild (source of truth: local-first VRAM relay). **Phase 1–2 brain
 2. **Live web search** — SearXNG (optional Docker `:8080`) + DuckDuckGo HTML fallback; synthesizes with local dispatcher (`jarvis.tools.web_search`).
 3. **Grok 4.7 API outsource** — `complex_code` / `deep_reasoning` (and local failure fallback) via `XAI_API_KEY`.
 
-Legacy HUD / screen-capture / desktop-hijack paths under `src/jarvis/desktop` and `configs/` remain in-tree but are **not** the Phase 1–2 brain. GUI automation moves to `sandbox_vm` (Phase 3).
+HUD (`jarvis ui`) chats through `BrainOrchestrator`. Legacy screen-capture / host type·click remain for explicit asks; GUI automation moves to `sandbox_vm` (Phase 3).
 
-Later: HUD↔brain wiring, sandboxed VM desktop, VRAM specialists, self-evolve; hobby desk arm skills — **never** raw joint-angle streaming from a model.
+Later: sandboxed VM desktop, VRAM specialists, self-evolve; hobby desk arm skills — **never** raw joint-angle streaming from a model.
 
 ## How to run
 

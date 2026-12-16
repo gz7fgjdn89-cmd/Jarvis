@@ -1,5 +1,60 @@
+from jarvis.core.orchestrator import ChatTurn
 from jarvis.desktop.bridge import JarvisBridge, _watching_label, is_screen_ask
 from jarvis.desktop.status import StatusBus
+
+
+class _FakeBrain:
+    """Deterministic BrainOrchestrator stand-in for HUD bridge tests."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._intent = "simple_chat"
+        self._turn: ChatTurn | None = None
+
+    def classify_intent(self, message: str) -> str:
+        text = message.lower()
+        if "search" in text or "look up" in text:
+            return "web_search"
+        if "refactor" in text or "architecture" in text:
+            return "complex_code"
+        return self._intent
+
+    def chat(self, message: str, *, force_intent: str | None = None) -> ChatTurn:
+        self.calls.append(message)
+        if self._turn is not None:
+            return self._turn
+        intent = force_intent or self.classify_intent(message)
+        if intent == "web_search":
+            return ChatTurn(
+                intent="web_search",
+                lane="local",
+                engine="web_search",
+                model="qwen2.5:7b",
+                text=f"Search synthesis for: {message}",
+                ok=True,
+                reason="fake web_search",
+                search_provider="duckduckgo",
+                search_hits=[{"title": "hit", "url": "https://example.com", "snippet": "ok"}],
+            )
+        if intent == "complex_code":
+            return ChatTurn(
+                intent="complex_code",
+                lane="grok",
+                engine="grok",
+                model="grok-4.7",
+                text="Grok plan (fake)",
+                ok=True,
+                reason="intent=complex_code",
+            )
+        return ChatTurn(
+            intent="simple_chat",
+            lane="local",
+            engine="ollama",
+            model="qwen2.5:7b",
+            text=f"Local reply: {message}",
+            ok=True,
+            reason="fake local",
+        )
 
 
 def test_status_bus():
@@ -23,25 +78,37 @@ def test_is_screen_ask():
     assert is_screen_ask("hello jarvis") is False
 
 
-def test_smoke_turn_updates_status_and_routes(monkeypatch):
-    # Keep this unit test offline: no VLM probe / escalation.
-    monkeypatch.setattr(
-        "jarvis.routing.local_vlm.probe_url",
-        lambda *_a, **_k: False,
-    )
-    bridge = JarvisBridge(window=None)
-    # Force stub local for deterministic lane in CI
-    bridge._cfgs["routing"] = {
-        **(bridge._cfgs.get("routing") or {}),
-        "local": {"provider": "stub", "vlm_model": "qwen3-vl:4b"},
-        "escalate_on_low_confidence": False,
-    }
-    bridge._cfgs["capture"] = {**(bridge._cfgs.get("capture") or {}), "provider": "stub"}
+def test_smoke_turn_routes_chat_to_brain():
+    brain = _FakeBrain()
+    bridge = JarvisBridge(window=None, brain=brain)
+    statuses: list[str] = []
+    bridge.status.on_change(statuses.append)
     result = bridge.run_smoke_turn("hello")
     assert result["ok"] is True
+    assert result["brain"] is True
     assert result["lane"] == "local"
-    assert "Lane:" in result["reply"]
+    assert result["intent"] == "simple_chat"
+    assert result["reply"] == "Local reply: hello"
+    assert brain.calls == ["hello"]
+    assert "Thinking…" in statuses
     assert bridge.get_status() == "Idle"
+
+
+def test_smoke_turn_web_search_uses_brain():
+    brain = _FakeBrain()
+    bridge = JarvisBridge(window=None, brain=brain)
+    statuses: list[str] = []
+    bridge.status.on_change(statuses.append)
+    result = bridge.run_smoke_turn("search for AMD Vulkan drivers")
+    assert result["ok"] is True
+    assert result["brain"] is True
+    assert result["intent"] == "web_search"
+    assert result["search_provider"] == "duckduckgo"
+    assert "Search synthesis" in result["reply"]
+    assert "Searching…" in statuses
+    # Must not start host-desktop search pending confirm.
+    assert bridge._pending_desktop is None
+    assert result.get("desktop_action") is False
 
 
 def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
@@ -117,11 +184,52 @@ def test_screen_ask_truncates_verbose_describe(monkeypatch):
     assert len(body) <= 420
 
 
-def test_smoke_turn_grok_keyword_triggers_outsource_note():
-    bridge = JarvisBridge(window=None)
-    result = bridge.run_smoke_turn("please ask grok")
-    assert "Outsource" in result["reply"] or "specialist" in result["reply"].lower()
+def test_smoke_turn_complex_intent_sets_grok_chip():
+    brain = _FakeBrain()
+    bridge = JarvisBridge(window=None, brain=brain)
+    statuses: list[str] = []
+    bridge.status.on_change(statuses.append)
+    result = bridge.run_smoke_turn("refactor the multi-file architecture")
+    assert result["ok"] is True
+    assert result["brain"] is True
+    assert result["lane"] == "grok"
+    assert result["intent"] == "complex_code"
+    assert "Talking to Grok…" in statuses
     assert bridge.get_status() == "Idle"
+
+
+def test_smoke_turn_empty_still_screen_describe(monkeypatch):
+    class FakeRouter:
+        def __init__(self, cfg, *, on_status=None):
+            pass
+
+        def decide(self, packet, workflow_id="describe"):
+            from jarvis.core.types import RouteDecision
+
+            return RouteDecision(
+                lane="local",
+                workflow_id=workflow_id,
+                reason="test",
+                confidence=0.9,
+                summary="empty glance",
+            )
+
+    monkeypatch.setattr("jarvis.desktop.bridge.RoutingOrchestrator", FakeRouter)
+    bridge = JarvisBridge(window=None, brain=_FakeBrain())
+    bridge._cfgs["capture"] = {
+        "provider": "stub",
+        "default_target": "full",
+        "output_dir": "out/captures",
+    }
+    bridge._cfgs["routing"] = {
+        "local": {"provider": "stub"},
+        "escalate_on_low_confidence": False,
+    }
+    result = bridge.run_smoke_turn("")
+    assert result["ok"] is True
+    assert result["screen_ask"] is True
+    assert result["brain"] is False
+    assert "empty glance" in result["reply"]
 
 
 def test_collapse_expand_without_window():
