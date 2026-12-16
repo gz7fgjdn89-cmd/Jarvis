@@ -43,7 +43,7 @@ const bootLine = document.getElementById("boot-line");
 const BOOT_LINES = [
   "Initializing systems…",
   "Calibrating optics…",
-  "Linking local router…",
+  "Linking local brain…",
   "Systems online",
 ];
 
@@ -462,7 +462,8 @@ async function sendTurn(text, opts) {
   if (text && !fromQueue) addMessage("user", text);
   if (text && fromQueue) addMessage("user", text);
   setTurnControlsDisabled(true);
-  setStatus("Watching…");
+  // Bridge pushes Thinking… / Searching… / Analyzing… via status callbacks.
+  setStatus(text ? "Thinking…" : "Watching…");
   try {
     if (typeof bridge.run_smoke_turn_async === "function") {
       const accepted = await bridge.run_smoke_turn_async(text || "");
@@ -478,7 +479,7 @@ async function sendTurn(text, opts) {
         if (turnBusy) {
           finishTurn({
             ok: false,
-            reply: "Timed out waiting for describe — try again.",
+            reply: "Timed out waiting for Jarvis — try again.",
             status: "Idle",
           });
         }

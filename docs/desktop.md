@@ -1,8 +1,12 @@
 # Desktop HUD
 
+Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, live **web search**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `Talking to Grok…`.
+
+Explicit **what's on screen?** still uses the legacy capture → VLM path. Host **type / focus / click** stay dry-run + confirm (Phase 3 moves GUI to `sandbox_vm`).
+
 ## Why pywebview (not Electron/Tauri)
 
-- Repo backend is already **Python** (`capture`, `routing`, `arm` stubs).
+- Repo backend is already **Python** (`capture`, `routing`, brain, `arm` stubs).
 - Ferdinand’s host is **Windows**; one `pip install -e ".[windows]"` avoids a second Node/Rust toolchain.
 - `pywebview` uses Edge **WebView2** on Windows (usually preinstalled) for an always-on-top HTML HUD.
 - Collapse/expand is a window resize + CSS chip mode driven by `JarvisBridge`.
@@ -111,17 +115,28 @@ jarvis ui
 
 CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis update --confirm-dirty`.
 
-## Desktop automation (type / search / click)
+## Chat / brain (default HUD path)
 
-Jarvis can drive the focused Windows desktop with **pyautogui** (keyboard/mouse) when you ask in the HUD:
+| Say… | Effect |
+|------|--------|
+| `hello` / normal Q&A | Local Qwen2.5-7B via Ollama or LM Studio |
+| `search for AMD Vulkan drivers` | Phase 2 web search → local synthesize |
+| `refactor the multi-file architecture` | Grok 4.7 outsource (`XAI_API_KEY`) |
+| `what's on screen?` | Legacy capture → local VLM describe |
+
+Needs Ollama (or LM Studio) with `qwen2.5:7b` for local chat — see `python main.py check` / `docs/ollama.md`.
+
+## Desktop automation (type / focus / click)
+
+Jarvis can drive the focused Windows desktop with **pyautogui** (keyboard/mouse) for **explicit** type/focus/click. HUD **`search for …`** uses Phase 2 web search instead of hijacking the browser.
 
 | Say… | Effect |
 |------|--------|
 | `type "hello" in chrome` | Focus a Chrome window, type the text |
-| `search for cats` | Focus browser → Ctrl+L → type query → Enter |
 | `focus edge` | Bring Microsoft Edge to the foreground |
 | `click at 400, 300` | Left-click screen coordinates |
 | `click address bar` | Ctrl+L (safe browser heuristic) |
+| `jarvis desktop "search for cats"` | CLI still supports host-browser search (dry-run) |
 
 **Safety (defaults in `configs/safety.yaml` → `desktop:`):**
 

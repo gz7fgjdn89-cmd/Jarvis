@@ -7,6 +7,7 @@ from typing import Any
 
 from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
+from jarvis.core.orchestrator import BrainOrchestrator, ChatTurn
 from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.automation import DesktopAutomation
 from jarvis.desktop.intent import (
@@ -25,6 +26,9 @@ log = logging.getLogger(__name__)
 
 CHIP_W, CHIP_H = 220, 44
 FULL_W, FULL_H = 380, 560
+
+# Host-desktop search (type into Chrome) is legacy; HUD prefers Phase 2 web_search.
+_HOST_DESKTOP_ACTIONS = frozenset({"focus_window", "type_text", "click"})
 
 _SCREEN_ASK_HINTS = (
     "what's on screen",
@@ -62,9 +66,14 @@ def is_screen_ask(user_text: str) -> bool:
 
 
 class JarvisBridge:
-    """pywebview js_api — drives capture/routing + window chrome."""
+    """pywebview js_api — Phase 1–2 brain chat + legacy screen/desktop helpers."""
 
-    def __init__(self, window: Any | None = None) -> None:
+    def __init__(
+        self,
+        window: Any | None = None,
+        *,
+        brain: BrainOrchestrator | None = None,
+    ) -> None:
         self.window = window
         self.status = StatusBus()
         self.collapsed = False
@@ -74,8 +83,14 @@ class JarvisBridge:
         self._update_lock = threading.Lock()
         self._actions = ActionQueue()
         self._pending_desktop: DesktopIntent | None = None
+        self._brain = brain
         self.status.on_change(self._push_status)
         self.status.set("Idle")
+
+    def _orchestrator(self) -> BrainOrchestrator:
+        if self._brain is None:
+            self._brain = BrainOrchestrator()
+        return self._brain
 
     def _desktop_automation(self) -> DesktopAutomation:
         return DesktopAutomation(self._cfgs.get("safety"))
@@ -299,9 +314,13 @@ class JarvisBridge:
 
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
-        One chat turn: desktop type/search/click when asked, else capture → describe.
-        Chip: Watching… → Starting Ollama… / Pulling model… → Analyzing…
-        → optional Talking to Grok… → Idle. Desktop path: Typing… / Confirm action.
+        One chat turn via BrainOrchestrator (local Qwen / web_search / Grok).
+
+        Legacy paths kept when clearly asked:
+        - screen describe (VLM) for explicit screen asks / empty SEND glance
+        - host type/click/focus with dry-run + confirm (not expanded)
+
+        Chip: Thinking… / Searching… / Talking to Grok… / Analyzing… / Confirm action.
         """
         try:
             return self._run_smoke_turn_inner(user_text)
@@ -310,13 +329,15 @@ class JarvisBridge:
             self.status.set("Idle")
             return {
                 "ok": False,
-                "reply": f"Describe failed: {exc}",
+                "reply": f"Jarvis turn failed: {exc}",
                 "status": "Idle",
                 "lane": None,
+                "intent": None,
                 "capture": None,
                 "target_mode": None,
                 "screen_ask": is_screen_ask(user_text or ""),
                 "desktop_action": False,
+                "brain": False,
             }
 
     def _run_desktop_turn(
@@ -465,20 +486,67 @@ class JarvisBridge:
             "status": self.status.text,
         }
 
+    def _status_for_intent(self, intent: str) -> str:
+        if intent == "web_search":
+            return "Searching…"
+        if intent in ("complex_code", "deep_reasoning"):
+            return "Talking to Grok…"
+        return "Thinking…"
+
+    def _run_brain_turn(self, user_text: str) -> dict[str, Any]:
+        """Day-to-day HUD chat → BrainOrchestrator (Phase 1–2)."""
+        orch = self._orchestrator()
+        intent = orch.classify_intent(user_text)
+        self.status.set(self._status_for_intent(intent))
+        turn: ChatTurn = orch.chat(user_text)
+        if turn.lane == "grok" and intent not in ("complex_code", "deep_reasoning"):
+            # Local failure fallback may escalate mid-turn.
+            self.status.set("Talking to Grok…")
+        self.status.set("Idle")
+        return {
+            "ok": turn.ok,
+            "reply": turn.text,
+            "status": self.status.text,
+            "lane": turn.lane,
+            "intent": turn.intent,
+            "engine": turn.engine,
+            "model": turn.model,
+            "reason": turn.reason,
+            "capture": None,
+            "target_mode": None,
+            "screen_ask": False,
+            "desktop_action": False,
+            "brain": True,
+            "search_provider": turn.search_provider or None,
+            "search_hits": list(turn.search_hits) if turn.search_hits else [],
+        }
+
     def _run_smoke_turn_inner(self, user_text: str = "") -> dict[str, Any]:
         user_text = (user_text or "").strip()
 
-        # confirm/yes/approve must never fall through to describe/VLM.
+        # confirm/yes/approve must never fall through to brain/VLM.
         if is_confirm_utterance(user_text):
             return self.confirm_desktop_action(confirm=True)
         if is_cancel_utterance(user_text):
             return self.confirm_desktop_action(confirm=False)
 
+        # Explicit screen vision (or empty SEND glance) — legacy VLM describe.
+        if is_screen_ask(user_text):
+            return self._run_screen_describe_turn(user_text)
+
         desktop_intent = parse_desktop_intent(user_text)
         if desktop_intent is not None:
-            return self._run_desktop_turn(desktop_intent, confirmed=False)
+            # Prefer Phase 2 web_search over host-browser search hijack.
+            if desktop_intent.action == "search":
+                return self._run_brain_turn(user_text)
+            if desktop_intent.action in _HOST_DESKTOP_ACTIONS:
+                return self._run_desktop_turn(desktop_intent, confirmed=False)
 
-        screen_ask = is_screen_ask(user_text)
+        return self._run_brain_turn(user_text)
+
+    def _run_screen_describe_turn(self, user_text: str) -> dict[str, Any]:
+        """Legacy capture → local VLM describe for explicit screen asks."""
+        screen_ask = True
         capture_cfg = self._capture_cfg_for_turn(screen_ask)
         target = target_from_config(capture_cfg)
         watch_title = target.title_contains
@@ -498,9 +566,12 @@ class JarvisBridge:
                 ),
                 "status": "Idle",
                 "lane": None,
+                "intent": None,
                 "capture": None,
                 "target_mode": target.mode,
                 "screen_ask": screen_ask,
+                "desktop_action": False,
+                "brain": False,
             }
 
         title_meta = None
@@ -517,19 +588,12 @@ class JarvisBridge:
         decision = router.decide(packet, workflow_id="describe")
 
         reply_bits: list[str] = []
-        # Prefer the model description first for screen asks; keep lane meta after.
         description = (decision.summary or decision.reason or "").strip()
-        if screen_ask and description:
-            # HUD tray/TTS: short bullets only (detail mode later).
-            description = truncate_screen_describe(description)
         if description:
+            description = truncate_screen_describe(description)
             reply_bits.append(description)
-        if not screen_ask and user_text:
-            reply_bits.append(f"You said: {user_text}")
         reply_bits.append(f"Lane: {decision.lane} · {decision.workflow_id}")
-        if packet.image_path and not screen_ask:
-            reply_bits.append(f"Capture: {packet.image_path.name} ({packet.source})")
-        if packet.source == "stub" and screen_ask:
+        if packet.source == "stub":
             reply_bits.append(
                 "Note: still on stub capture — install mss (`pip install -e \".[windows]\"`) "
                 "and set capture.provider to mss/auto for a real desktop grab."
@@ -540,7 +604,7 @@ class JarvisBridge:
             self.status.set("Talking to Grok…")
             out = router.decide(packet, workflow_id="image_to_3d")
             out_summary = (out.summary or "").strip()
-            if screen_ask and out_summary:
+            if out_summary:
                 out_summary = truncate_screen_describe(out_summary)
             reply_bits.append(f"Outsource ({out.lane}): {out_summary}")
 
@@ -551,9 +615,12 @@ class JarvisBridge:
             "reply": reply,
             "status": self.status.text,
             "lane": decision.lane,
+            "intent": "screen_describe",
             "capture": str(packet.image_path) if packet.image_path else None,
             "target_mode": target.mode,
             "screen_ask": screen_ask,
+            "desktop_action": False,
+            "brain": False,
         }
 
     def _push_js(self, callback: str, result: Any) -> None:

@@ -42,12 +42,12 @@ jarvis speak "Good evening, sir."
 jarvis update --check-only
 ```
 
-- Always-on-top cyan HUD; collapse → status chip (`Watching…` / `Starting Ollama…` / `Pulling model…` / `Analyzing…` / `Speaking…` / update chips).
-- Ask **what's on screen?** → real capture + local Vulkan VLM; Jarvis **auto-starts Ollama** and ensures the VL model (one-time install: `docs/ollama.md`). Otherwise an honest outsource note (Grok premium chat ≠ API — needs `XAI_API_KEY`).
-- Ask **type "…" in chrome** / **search for …** → desktop automation (pyautogui; dry-run + confirm by default — see `docs/desktop.md`).
+- Always-on-top cyan HUD; day-to-day chat → **BrainOrchestrator** (local Qwen2.5-7B / web search / Grok). Chip: `Thinking…` / `Searching…` / `Talking to Grok…` / `Analyzing…` / update chips.
+- Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
+- Ask **what's on screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
+- Ask **type "…" in chrome** / **focus …** / **click …** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`). Prefer sandbox VM later (Phase 3).
 - **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
-- **Capture:** stub by default (CI); day-to-day use `mss`/`auto`; Windows HWND PrintWindow for one background window.
 
 See `docs/desktop.md` and `docs/ollama.md`.
 
@@ -73,7 +73,7 @@ Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/c
 
 ## Layout
 
-See `AGENTS.md` and `docs/architecture.md`. Brain config: `config/` (`models.yaml`, `permissions.yaml`). Legacy/HUD config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`, `desktop.yaml`). UI: `src/jarvis/desktop/` (not the Phase 1 brain). Launchers: `scripts/windows/`.
+See `AGENTS.md` and `docs/architecture.md`. Brain config: `config/` (`models.yaml`, `permissions.yaml`). HUD wires to `BrainOrchestrator` via `src/jarvis/desktop/bridge.py`. Legacy capture/speech/safety: `configs/`. Launchers: `scripts/windows/`.
 
 ## Safety
 
