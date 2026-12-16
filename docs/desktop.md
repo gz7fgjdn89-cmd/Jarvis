@@ -143,6 +143,8 @@ CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis u
 |------|--------|
 | `hello` / normal Q&A | Local Qwen2.5-7B via Ollama or LM Studio |
 | `search for AMD Vulkan drivers` | Phase 2 web search → local synthesize |
+| `search up the definition of grey on the web` | Same web_search path (HUD MIC/text) |
+| `look up … online` | Phase 2 web search → local synthesize |
 | `refactor the multi-file architecture` | Grok 4.7 outsource (`XAI_API_KEY`) |
 | `what's on screen?` | Legacy capture → local VLM describe |
 

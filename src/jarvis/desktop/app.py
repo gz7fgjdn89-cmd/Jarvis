@@ -111,6 +111,14 @@ def run_desktop() -> int:
         )
         return 1
 
+    # Cap js_api attribute walk depth (pywebview ≥5.4 / master #1838). Older
+    # builds ignore unknown settings keys; still safe as a belt-and-suspenders
+    # guard if a public Window ref ever lands on the bridge again.
+    try:
+        webview.settings["JS_API_MAX_DEPTH"] = 5
+    except Exception as exc:
+        log.debug("webview.settings JS_API_MAX_DEPTH: %s", exc)
+
     index = ui_root() / "index.html"
     if not index.exists():
         print(f"Missing UI file: {index}", file=sys.stderr)
@@ -144,6 +152,8 @@ def run_desktop() -> int:
     if window is None:
         print("pywebview failed to create the HUD window.", file=sys.stderr)
         return 1
+    # Bind after create; store as bridge._window (private) so js_api discovery
+    # does not recurse into Window.native (AccessibilityObject spam).
     bridge.bind_window(window)
 
     exit_reason = {"value": "webview.start returned (no close event)"}

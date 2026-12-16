@@ -37,14 +37,20 @@ _LITE_LINK_RE = re.compile(
 )
 _QUERY_PREFIX_RE = re.compile(
     r"^(?:"
-    r"search(?:\s+the\s+web)?(?:\s+for)?|"
+    r"search(?:\s+up)?(?:\s+the\s+web)?(?:\s+for)?|"
     r"web\s*search(?:\s*for)?|"
     r"look\s*up|"
     r"google|"
+    r"bing|"
     r"find\s+(?:online|on\s+the\s+web)|"
     r"what(?:'s|\s+is)\s+the\s+latest\s+on|"
     r"news\s+about"
     r")\s*[:\-]?\s*",
+    re.I,
+)
+# Trailing location cues: "… on the web" / "… online"
+_QUERY_SUFFIX_RE = re.compile(
+    r"\s+(?:on\s+the\s+web|on\s+the\s+internet|online)\s*[.?!]*\s*$",
     re.I,
 )
 
@@ -80,9 +86,10 @@ def load_web_search_config(config_dir: Path | None = None) -> dict[str, Any]:
 
 
 def extract_search_query(message: str) -> str:
-    """Strip common 'search for …' phrasing; otherwise return the message."""
+    """Strip common 'search for …' / '… on the web' phrasing; otherwise return the message."""
     text = message.strip()
     stripped = _QUERY_PREFIX_RE.sub("", text).strip()
+    stripped = _QUERY_SUFFIX_RE.sub("", stripped).strip()
     return stripped or text
 
 

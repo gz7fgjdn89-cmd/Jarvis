@@ -88,7 +88,10 @@ class JarvisBridge:
         *,
         brain: Any | None = None,
     ) -> None:
-        self.window = window
+        # Underscore: pywebview js_api discovery skips _attrs. A public
+        # ``self.window`` makes it walk Window.native → AccessibilityObject
+        # recursion spam (Bounds.Empty… / modifierKeys) on WebView2.
+        self._window = window
         self.status = StatusBus()
         self.collapsed = False
         self._cfgs = load_configs()
@@ -134,14 +137,14 @@ class JarvisBridge:
             log.warning("reload safety.yaml failed: %s", exc)
 
     def bind_window(self, window: Any) -> None:
-        self.window = window
+        self._window = window
 
     def _desktop_cfg(self) -> dict[str, Any]:
         cfg = self._cfgs.get("desktop") or {}
         return cfg if isinstance(cfg, dict) else {}
 
     def _push_status(self, text: str) -> None:
-        if self.window is None:
+        if self._window is None:
             return
         # Drop status→JS until boot overlay unlocks. Early concurrent evaluate_js
         # races WebView2 COM (silent native exit ~2–3s after open; no Python traceback).
@@ -211,18 +214,18 @@ class JarvisBridge:
 
     def collapse(self) -> dict[str, Any]:
         self.collapsed = True
-        if self.window is not None:
+        if self._window is not None:
             try:
-                self.window.resize(CHIP_W, CHIP_H)
+                self._window.resize(CHIP_W, CHIP_H)
             except Exception as exc:
                 log.debug("resize chip: %s", exc)
         return {"ok": True, "collapsed": True, "status": self.status.text}
 
     def expand(self) -> dict[str, Any]:
         self.collapsed = False
-        if self.window is not None:
+        if self._window is not None:
             try:
-                self.window.resize(FULL_W, FULL_H)
+                self._window.resize(FULL_W, FULL_H)
             except Exception as exc:
                 log.debug("resize full: %s", exc)
         return {"ok": True, "collapsed": False, "status": self.status.text}
@@ -391,7 +394,7 @@ class JarvisBridge:
             expression = self._js_eval_q.get()
             if expression is None:
                 return
-            window = self.window
+            window = self._window
             if window is None:
                 continue
             try:
@@ -402,7 +405,7 @@ class JarvisBridge:
 
     def _eval_js(self, expression: str) -> None:
         """Enqueue JS without blocking ActionQueue / js_api (serialized on one worker)."""
-        if self.window is None:
+        if self._window is None:
             return
         try:
             self._js_eval_q.put_nowait(expression)

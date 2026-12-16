@@ -87,6 +87,17 @@ def test_boot_overlay_markup_and_guards():
     assert "bridge._eval_js(" not in app_py
     assert "for delay_ms in" not in app_py
     assert "schedule_ui_restart" not in app_py  # restart lives in updater
+    # js_api must not hold a public Window ref (AccessibilityObject recursion spam).
+    assert "JS_API_MAX_DEPTH" in app_py
+    bridge_py = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "jarvis"
+        / "desktop"
+        / "bridge.py"
+    ).read_text(encoding="utf-8")
+    assert "self._window" in bridge_py
+    assert "self.window =" not in bridge_py
     # Boot must not await sync/heavy bridge calls; brain/Ollama stay off js_api thread.
     assert "withTimeout" in js
     assert "run_smoke_turn_async" in js
