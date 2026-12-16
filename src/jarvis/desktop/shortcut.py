@@ -105,7 +105,10 @@ def _install_via_vbs(install_vbs: Path, root: Path) -> dict[str, Any]:
     if shortcut.is_file():
         return {
             "ok": True,
-            "message": f"Desktop shortcut created: {shortcut}",
+            "message": (
+                f"Desktop shortcut created: {shortcut} "
+                f"(→ {root}; re-run install-shortcut after moving the repo)"
+            ),
             "shortcut": str(shortcut),
         }
     if result.returncode not in (0, None):
@@ -153,7 +156,10 @@ def _install_via_com(vbs_target: Path, ico: Path, root: Path) -> dict[str, Any]:
     if shortcut.is_file():
         return {
             "ok": True,
-            "message": f"Desktop shortcut created: {shortcut}",
+            "message": (
+                f"Desktop shortcut created: {shortcut} "
+                f"(→ {root}; re-run install-shortcut after moving the repo)"
+            ),
             "shortcut": str(shortcut),
         }
     err = (result.stderr or result.stdout or "COM shortcut create failed").strip()

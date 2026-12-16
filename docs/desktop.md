@@ -60,6 +60,28 @@ You do **not** need to open the Ollama app every day — describe auto-starts it
 2. Tap **↻** in the HUD to check/apply updates from `origin/main` (git pull `--ff-only` + `pip install -e ".[windows]"` + restart).
 3. On launch, JARVIS can check for updates (`configs/desktop.yaml` → `check_updates_on_launch`). It will not overwrite dirty local changes without asking.
 
+### Desktop icon vs repo CLI (stale install)
+
+The Desktop `JARVIS.lnk` is a **fixed absolute path** to `scripts\windows\launch-jarvis.vbs` in the clone that ran `jarvis install-shortcut`. After `git pull` it uses that same repo’s editable install — but if the icon was created against an older/moved clone, or you never reinstalled the shortcut, the icon can still launch **old** code while `python -m jarvis.cli ui` from a fresh terminal uses the current tree.
+
+After pulling a HUD fix:
+
+```powershell
+cd C:\Users\User\Documents\Jarvis
+git pull
+.\.venv\Scripts\activate
+pip install -e ".[windows]"
+jarvis install-shortcut
+```
+
+Then prefer **repo CLI** once to confirm the fix before trusting the Desktop icon:
+
+```powershell
+python -X faulthandler -m jarvis.cli ui
+```
+
+Expect `out\jarvis-ui.log` to show `HUD boot identity … git=<shortsha>` matching `git rev-parse --short HEAD`, then `HUD boot notified` / `HUD boot ready`. Desktop launches also write the same identity probe into `out\jarvis-launch.log`.
+
 Dirty tree: the HUD asks **Update anyway?** before pulling. Confirmed pulls still never `git reset --hard`.
 
 ### Update without the HUD
@@ -88,7 +110,7 @@ HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip vi
 3. `file://` UI made js_api flaky; long sync js_api calls (capture / VLM / `git fetch` / edge-tts) freeze or kill WebView2.
 4. Eager `pyttsx3`/SAPI init under `pythonw` + hidden VBS can hang before the window paints.
 
-**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak / listen; **serialized ActionQueue** (debounce + one-slot turn queue; Update stays disabled while checking/applying); **serialized JS eval queue** + boot-ready gate (no Timer-thread `evaluate_js`; launch `git fetch` waits for overlay unlock); lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
+**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, single show/restore on ready (no Timer show retries); async turn / update / speak / listen; **serialized ActionQueue**; **serialized JS eval queue** + boot-ready gate with post-notify settle (no Timer-thread `evaluate_js`; Python failsafe unlocks without COM; launch `git fetch` waits for overlay unlock); boot identity + webview exit-reason logging; lazy SAPI; launch + UI logs under `out\`. Pull / `jarvis install-shortcut` / tap ↻ to get it.
 
 **Fast taps / Update first:** SEND and ↻ are debounced and queued on one worker — never parallel capture+git on the WebView2 thread. ↻ stays disabled for the whole check→apply path.
 

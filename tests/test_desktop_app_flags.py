@@ -30,6 +30,10 @@ def test_launcher_bat_logs_and_prefers_pythonw():
     assert "Git\\bin" in text
     assert "jarvis.desktop.deps" in text
     assert "%PY%" in text  # deps / retry always use console python.exe
+    # Stale Desktop .lnk diagnosis — which editable install the icon runs.
+    assert "identity probe" in text
+    assert "jarvis.__file__" in text
+    assert "rev-parse" in text
 
 
 def test_launcher_vbs_prepends_git_path():
@@ -68,16 +72,20 @@ def test_boot_overlay_markup_and_guards():
     assert 'id="desktop-confirm"' in html
     assert "showDesktopConfirm" in js
     assert "confirm_desktop_action" in js
-    assert "focus retry" in app_py or "Timer" in app_py
-    assert "jarvisForceInteractive" in app_py
     assert "force-interactive" in app_py or "_force_interactive" in app_py
     assert "schedule_launch_update_check" in app_py
     assert "notify_boot_ready" in app_py or "notify_boot_ready" in js
     assert "notifyBootReady" in js or "notify_boot_ready" in js
     assert "JARVIS HUD window closed" in app_py
-    # Focus retries must NOT call evaluate_js (Timer-thread COM → silent WebView2 exit).
+    assert "HUD boot identity" in app_py
+    assert "faulthandler" in app_py
+    assert "events.closing" in app_py or "events.closed" in app_py
+    # Focus/show must NOT be Timer-retried; force path must NOT evaluate_js
+    # (Timer-thread / mid-boot COM → silent WebView2 exit or freeze).
     assert "_activate_window" in app_py
     assert "window.evaluate_js(" not in app_py
+    assert "bridge._eval_js(" not in app_py
+    assert "for delay_ms in" not in app_py
     assert "schedule_ui_restart" not in app_py  # restart lives in updater
     # Boot must not await sync/heavy bridge calls; brain/Ollama stay off js_api thread.
     assert "withTimeout" in js

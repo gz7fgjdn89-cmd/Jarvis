@@ -33,8 +33,13 @@ FULL_W, FULL_H = 380, 560
 
 # After boot overlay dismisses, wait this long before git fetch so WebView2
 # is past focus/ping churn (PR #19's fixed 2.0s-from-paint was still mid-boot).
-_LAUNCH_UPDATE_SETTLE_SEC = 1.25
+# Extra settle also clears pywebview's own return-value evaluate_js threads that
+# race our status→JS worker (still concurrent COM even when our side is serialized).
+_LAUNCH_UPDATE_SETTLE_SEC = 2.5
 _LAUNCH_UPDATE_READY_TIMEOUT_SEC = 20.0
+# Delay between JS notify_boot_ready and unlocking status→JS pushes — lets the
+# js_api return-value evaluate_js finish before we Issue another ExecuteScript.
+_BOOT_JS_UNLOCK_DELAY_SEC = 0.6
 
 # Host-desktop search (type into Chrome) is legacy; HUD prefers Phase 2 web_search.
 _HOST_DESKTOP_ACTIONS = frozenset({"focus_window", "type_text", "click"})
@@ -98,6 +103,7 @@ class JarvisBridge:
         # Gate JS pushes until the boot overlay dismisses — concurrent evaluate_js
         # during early WebView2 boot can native-crash Edge and tear the window down.
         self._ui_ready = threading.Event()
+        self._boot_notified = threading.Event()
         self._js_eval_q: queue.Queue[str | None] = queue.Queue()
         self._js_eval_worker = threading.Thread(
             target=self._js_eval_loop,
@@ -146,11 +152,54 @@ class JarvisBridge:
         # deadlock when JS is mid-await on a bridge method (HUD opens then freezes).
         self._eval_js(f"window.jarvisOnStatus && window.jarvisOnStatus({payload})")
 
-    def notify_boot_ready(self) -> dict[str, Any]:
-        """JS calls this when the boot overlay dismisses — unlocks JS pushes + launch update."""
-        if not self._ui_ready.is_set():
-            self._ui_ready.set()
-            log.info("HUD boot ready — JS eval / launch update unlocked")
+    def notify_boot_ready(
+        self, source: str = "js", *, settle_sec: float | None = None
+    ) -> dict[str, Any]:
+        """
+        JS (or Python failsafe) calls this when the boot overlay dismisses.
+
+        Unlocks JS pushes + launch update after a short delay so pywebview's
+        js_api return-value evaluate_js is not concurrent with our first push.
+        """
+        if self._boot_notified.is_set():
+            return {
+                "ok": True,
+                "deduped": True,
+                "status": self.status.text,
+                "collapsed": self.collapsed,
+            }
+        self._boot_notified.set()
+        delay = (
+            _BOOT_JS_UNLOCK_DELAY_SEC
+            if settle_sec is None
+            else max(0.0, float(settle_sec))
+        )
+        log.info(
+            "HUD boot notified (source=%s) — unlocking after %.2fs settle",
+            source,
+            delay,
+        )
+
+        def _unlock() -> None:
+            if delay:
+                try:
+                    time.sleep(delay)
+                except Exception:
+                    pass
+            if not self._ui_ready.is_set():
+                self._ui_ready.set()
+                log.info("HUD boot ready — JS eval / launch update unlocked")
+
+        if delay <= 0:
+            _unlock()
+        else:
+            try:
+                threading.Thread(
+                    target=_unlock, daemon=True, name="jarvis-boot-unlock"
+                ).start()
+            except Exception:
+                self._ui_ready.set()
+                log.info("HUD boot ready — JS eval / launch update unlocked (inline)")
         return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
     def get_status(self) -> str:
@@ -348,7 +397,8 @@ class JarvisBridge:
             try:
                 window.evaluate_js(expression)
             except Exception as exc:
-                log.debug("evaluate_js failed: %s", exc)
+                # INFO: silent WebView2 COM failures are otherwise invisible.
+                log.info("evaluate_js failed: %s", exc)
 
     def _eval_js(self, expression: str) -> None:
         """Enqueue JS without blocking ActionQueue / js_api (serialized on one worker)."""
@@ -798,7 +848,7 @@ class JarvisBridge:
                         "launch update: boot ready timed out after %.0fs — continuing anyway",
                         _LAUNCH_UPDATE_READY_TIMEOUT_SEC,
                     )
-                    self._ui_ready.set()
+                    self.notify_boot_ready(source="launch-update-timeout", settle_sec=0)
                 if settle:
                     time.sleep(settle)
                 self.on_launch_update_check_async()
