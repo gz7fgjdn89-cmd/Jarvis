@@ -51,9 +51,9 @@ jarvis update --check-only
 
 See `docs/desktop.md` and `docs/ollama.md`.
 
-## Phase 1 brain (blueprint)
+## Phase 1–2 brain (blueprint)
 
-Local-first chat router: **Qwen2.5-7B** via Ollama (`:11434`) or LM Studio (`:1234/v1`, Vulkan on RX 5700); **Grok 4.7** API for `complex_code` / `deep_reasoning` (needs `XAI_API_KEY` in the environment — never paste keys into chat).
+Local-first chat router: **Qwen2.5-7B** via Ollama (`:11434`) or LM Studio (`:1234/v1`, Vulkan on RX 5700); **live web search** via optional SearXNG + DuckDuckGo HTML fallback; **Grok 4.7** API for `complex_code` / `deep_reasoning` (needs `XAI_API_KEY` in the environment — never paste keys into chat).
 
 ```text
 # On Ferdinand's Windows PC (not a cloud VM):
@@ -61,11 +61,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\check-local-inference
 pip install -e ".[dev]"
 python main.py check
 python main.py chat "hello"
+python main.py search "AMD RX 5700 Vulkan"
 jarvis check
 jarvis brain "hello"
+jarvis search "AMD RX 5700 Vulkan"
+jarvis brain "search for latest AMD Vulkan drivers"
+# Optional: cd deploy\searxng && docker compose up -d
 ```
 
-Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/core/orchestrator.py`, tool stubs, `sandbox_vm/` placeholder, `tests/test_health.py`, `main.py`.
+Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/core/orchestrator.py`, `src/jarvis/tools/web_search.py`, `deploy/searxng/`, `sandbox_vm/` placeholder, `tests/test_health.py`, `main.py`.
 
 ## Layout
 

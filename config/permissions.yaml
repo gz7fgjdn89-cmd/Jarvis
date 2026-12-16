@@ -30,9 +30,16 @@ sandbox_vm:
   novnc_url: http://127.0.0.1:6080
   display: ":99"
 
+web_search:
+  # Phase 2 — allow local SearXNG + DuckDuckGo fallback (no paid search API).
+  allow: true
+  max_results: 5
+  note: "Outbound HTTPS only for DuckDuckGo HTML fallback when SearXNG is down."
+
 rate_limits:
   max_chat_turns_per_minute: 30
   max_grok_calls_per_hour: 40
+  max_web_searches_per_minute: 20
 
 estop:
   software_enabled: true

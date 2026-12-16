@@ -1,19 +1,24 @@
-"""Main chat loop & intent router — local Qwen2.5-7B, Grok 4.7 for heavy work."""
+"""Main chat loop & intent router — local Qwen2.5-7B, Grok 4.7, Phase 2 web search."""
 
 from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from jarvis.config import load_yaml, repo_root
 from jarvis.routing.vision_http import http_get_json, http_json
+from jarvis.tools.web_search import (
+    WebSearchTool,
+    extract_search_query,
+    load_web_search_config,
+)
 
 log = logging.getLogger(__name__)
 
-Intent = Literal["simple_chat", "complex_code", "deep_reasoning", "unknown"]
+Intent = Literal["simple_chat", "complex_code", "deep_reasoning", "web_search", "unknown"]
 Lane = Literal["local", "grok", "error"]
 
 
@@ -26,6 +31,8 @@ class ChatTurn:
     text: str
     ok: bool
     reason: str
+    search_provider: str = ""
+    search_hits: list[dict[str, Any]] = field(default_factory=list)
 
 
 def load_models_config(config_dir: Path | None = None) -> dict[str, Any]:
@@ -39,9 +46,10 @@ def load_permissions_config(config_dir: Path | None = None) -> dict[str, Any]:
 
 
 class BrainOrchestrator:
-    """Local-first chat brain per blueprint Phase 1.
+    """Local-first chat brain per blueprint Phase 1–2.
 
     - Simple chat → Ollama (:11434) or LM Studio (:1234/v1) with Qwen2.5-7B Q4_K_M
+    - web_search → local SearXNG/DDG, then synthesize with local dispatcher
     - complex_code / deep_reasoning → Grok 4.7 API (``XAI_API_KEY``)
     - Local failure → optional Grok fallback when configured
     """
@@ -51,6 +59,7 @@ class BrainOrchestrator:
         models_cfg: dict[str, Any] | None = None,
         *,
         config_dir: Path | None = None,
+        web_search: WebSearchTool | None = None,
     ) -> None:
         self.cfg = models_cfg if models_cfg is not None else load_models_config(config_dir)
         self.dispatcher = dict(self.cfg.get("dispatcher") or {})
@@ -59,6 +68,13 @@ class BrainOrchestrator:
         self.force_grok = {
             str(x) for x in (self.routing.get("force_grok_intents") or [])
         }
+        search_cfg = dict(self.cfg.get("web_search") or {})
+        # Merge permissions allow flag when loading from disk.
+        if models_cfg is None:
+            disk = load_web_search_config(config_dir)
+            for key, value in disk.items():
+                search_cfg.setdefault(key, value)
+        self.web_search = web_search or WebSearchTool(search_cfg, config_dir=config_dir)
 
     def classify_intent(self, message: str) -> Intent:
         text = message.lower().strip()
@@ -67,6 +83,7 @@ class BrainOrchestrator:
             "complex_code": 0,
             "deep_reasoning": 0,
             "simple_chat": 0,
+            "web_search": 0,
         }
         for intent, keywords in hints.items():
             if intent not in scores:
@@ -79,6 +96,8 @@ class BrainOrchestrator:
             return "complex_code"
         if "deep_reasoning" in text or text.startswith("/reason"):
             return "deep_reasoning"
+        if text.startswith("/search") or "web_search" in text:
+            return "web_search"
         best = max(scores, key=lambda k: scores[k])
         if scores[best] == 0:
             return "simple_chat"
@@ -86,10 +105,14 @@ class BrainOrchestrator:
             return "complex_code"
         if best == "deep_reasoning":
             return "deep_reasoning"
+        if best == "web_search":
+            return "web_search"
         return "simple_chat"
 
     def chat(self, message: str, *, force_intent: Intent | None = None) -> ChatTurn:
         intent = force_intent or self.classify_intent(message)
+        if intent == "web_search":
+            return self._chat_with_web(message)
         if intent in self.force_grok:
             return self._chat_grok(message, intent=intent, reason=f"intent={intent}")
 
@@ -104,6 +127,57 @@ class BrainOrchestrator:
                 reason=f"local failed: {local.reason}",
             )
         return local
+
+    def _chat_with_web(self, message: str) -> ChatTurn:
+        query = extract_search_query(message)
+        if message.lower().strip().startswith("/search"):
+            query = extract_search_query(message[len("/search") :].lstrip(" :"))
+        result = self.web_search.search(query)
+        if not result.ok:
+            return ChatTurn(
+                intent="web_search",
+                lane="error",
+                engine="web_search",
+                model=self._preferred_model(),
+                text=result.summary,
+                ok=False,
+                reason=result.summary,
+                search_provider=result.provider,
+                search_hits=list(result.hits),
+            )
+
+        augmented = (
+            f"{result.summary}\n\n"
+            f"User question: {message}\n\n"
+            "Answer using the live search results above. Be concise."
+        )
+        local = self._chat_local(augmented, intent="web_search")
+        if local.ok:
+            return ChatTurn(
+                intent="web_search",
+                lane=local.lane,
+                engine=local.engine,
+                model=local.model,
+                text=local.text,
+                ok=True,
+                reason=f"web_search via {result.provider}; {local.reason}",
+                search_provider=result.provider,
+                search_hits=list(result.hits),
+            )
+
+        # Search succeeded but local LLM is down — still return the raw hits.
+        return ChatTurn(
+            intent="web_search",
+            lane="local",
+            engine="web_search",
+            model=self._preferred_model(),
+            text=result.summary
+            + f"\n\n(Local synthesis unavailable: {local.reason})",
+            ok=True,
+            reason=f"web_search via {result.provider}; synthesis skipped",
+            search_provider=result.provider,
+            search_hits=list(result.hits),
+        )
 
     # --- local engines -----------------------------------------------------
 
