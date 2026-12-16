@@ -3,11 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
-from jarvis.core.orchestrator import BrainOrchestrator, ChatTurn
 from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.automation import DesktopAutomation
 from jarvis.desktop.intent import (
@@ -21,6 +20,9 @@ from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
 from jarvis.routing.describe import truncate_screen_describe
 from jarvis.routing.policy import RoutingOrchestrator
+
+if TYPE_CHECKING:
+    from jarvis.core.orchestrator import BrainOrchestrator, ChatTurn
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +74,7 @@ class JarvisBridge:
         self,
         window: Any | None = None,
         *,
-        brain: BrainOrchestrator | None = None,
+        brain: Any | None = None,
     ) -> None:
         self.window = window
         self.status = StatusBus()
@@ -83,12 +85,17 @@ class JarvisBridge:
         self._update_lock = threading.Lock()
         self._actions = ActionQueue()
         self._pending_desktop: DesktopIntent | None = None
+        # Lazy: do not construct BrainOrchestrator (or import Ollama helpers) at HUD open.
         self._brain = brain
+        self._launch_update_started = False
         self.status.on_change(self._push_status)
         self.status.set("Idle")
 
-    def _orchestrator(self) -> BrainOrchestrator:
+    def _orchestrator(self) -> Any:
+        """Create the brain on first chat turn only — never during window open."""
         if self._brain is None:
+            from jarvis.core.orchestrator import BrainOrchestrator
+
             self._brain = BrainOrchestrator()
         return self._brain
 
@@ -114,12 +121,9 @@ class JarvisBridge:
         if self.window is None:
             return
         payload = json.dumps(text)
-        try:
-            self.window.evaluate_js(
-                f"window.jarvisOnStatus && window.jarvisOnStatus({payload})"
-            )
-        except Exception as exc:
-            log.debug("evaluate_js status: %s", exc)
+        # Never call evaluate_js on the ActionQueue / js_api thread: WebView2 can
+        # deadlock when JS is mid-await on a bridge method (HUD opens then freezes).
+        self._eval_js(f"window.jarvisOnStatus && window.jarvisOnStatus({payload})")
 
     def get_status(self) -> str:
         return self.status.text
@@ -305,12 +309,18 @@ class JarvisBridge:
         return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
     def _eval_js(self, expression: str) -> None:
+        """Fire-and-forget JS so workers never block inside evaluate_js."""
         if self.window is None:
             return
-        try:
-            self.window.evaluate_js(expression)
-        except Exception as exc:
-            log.debug("evaluate_js failed: %s", exc)
+        window = self.window
+
+        def _run() -> None:
+            try:
+                window.evaluate_js(expression)
+            except Exception as exc:
+                log.debug("evaluate_js failed: %s", exc)
+
+        threading.Thread(target=_run, daemon=True, name="jarvis-eval-js").start()
 
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
@@ -494,11 +504,15 @@ class JarvisBridge:
         return "Thinking…"
 
     def _run_brain_turn(self, user_text: str) -> dict[str, Any]:
-        """Day-to-day HUD chat → BrainOrchestrator (Phase 1–2)."""
+        """Day-to-day HUD chat → BrainOrchestrator (Phase 1–2).
+
+        Must only run on the ActionQueue worker (via run_smoke_turn_async), never
+        on the WebView2 js_api thread — local Ollama/LM Studio can block for minutes.
+        """
         orch = self._orchestrator()
         intent = orch.classify_intent(user_text)
         self.status.set(self._status_for_intent(intent))
-        turn: ChatTurn = orch.chat(user_text)
+        turn = orch.chat(user_text)
         if turn.lane == "grok" and intent not in ("complex_code", "deep_reasoning"):
             # Local failure fallback may escalate mid-turn.
             self.status.set("Talking to Grok…")
@@ -691,6 +705,14 @@ class JarvisBridge:
 
     def on_launch_update_check_async(self) -> dict[str, Any]:
         """Non-blocking launch update check (git fetch must not freeze open)."""
+        if self._launch_update_started:
+            return {
+                "ok": True,
+                "accepted": True,
+                "deduped": True,
+                "status": self.status.text,
+            }
+        self._launch_update_started = True
 
         def job() -> dict[str, Any]:
             try:
@@ -710,6 +732,20 @@ class JarvisBridge:
             coalesce_key="update-check",
         )
         return {"ok": True, "accepted": True, "status": self.status.text}
+
+    def schedule_launch_update_check(self, delay_sec: float = 2.0) -> None:
+        """Start launch update from Python after paint — never from a blocking js_api await."""
+
+        def _start() -> None:
+            try:
+                self.on_launch_update_check_async()
+            except Exception as exc:
+                log.debug("schedule_launch_update_check: %s", exc)
+
+        try:
+            threading.Timer(max(0.0, float(delay_sec)), _start).start()
+        except Exception as exc:
+            log.debug("schedule_launch_update_check timer: %s", exc)
 
     def check_for_updates_async(self) -> dict[str, Any]:
         if self.is_updating():

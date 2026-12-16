@@ -1,5 +1,6 @@
-# Phase 1 — check Ollama / LM Studio on Ferdinand's Windows PC (RX 5700 / Vulkan).
+# Phase 1 - check Ollama / LM Studio on Ferdinand's Windows PC (RX 5700 / Vulkan).
 # Run on the Windows host only. A cloud VM cannot see this GPU.
+# Keep this file ASCII-only (PowerShell 5.1 safe; no UTF-8 em-dash / smart quotes).
 #
 # Usage (from repo root):
 #   powershell -ExecutionPolicy Bypass -File .\scripts\windows\check-local-inference.ps1
@@ -13,7 +14,7 @@ $LmHost = if ($env:LMSTUDIO_HOST) { $env:LMSTUDIO_HOST.TrimEnd("/") } else { "ht
 
 Write-Host "=== Jarvis local inference check (Windows) ==="
 Write-Host "Host: $env:COMPUTERNAME  OS: $([System.Environment]::OSVersion.VersionString)"
-Write-Host "Target GPU (expected): AMD Radeon RX 5700 ~8GB — use Vulkan, not CUDA."
+Write-Host "Target GPU (expected): AMD Radeon RX 5700 ~8GB - use Vulkan, not CUDA."
 Write-Host ""
 
 function Test-JsonGet([string]$Url) {
@@ -38,13 +39,13 @@ function Has-Qwen25-7b([object[]]$Names) {
 Write-Host "Ollama @ $OllamaHost"
 $ver = Test-JsonGet "$OllamaHost/api/version"
 if (-not $ver.Ok) {
-    Write-Host "  FAIL: not reachable — $($ver.Body)"
+    Write-Host "  FAIL: not reachable - $($ver.Body)"
     Write-Host "  Tip: install Ollama, enable Vulkan, run 'ollama serve', then 'ollama pull qwen2.5:7b'"
 } else {
     Write-Host "  version body: $($ver.Body)"
     $tags = Test-JsonGet "$OllamaHost/api/tags"
     if (-not $tags.Ok) {
-        Write-Host "  FAIL: /api/tags — $($tags.Body)"
+        Write-Host "  FAIL: /api/tags - $($tags.Body)"
     } else {
         try {
             $parsed = $tags.Body | ConvertFrom-Json
@@ -57,10 +58,10 @@ if (-not $ver.Ok) {
             if (Has-Qwen25-7b $names) {
                 Write-Host "  OK: qwen2.5:7b-like model present"
             } else {
-                Write-Host "  WARN: no qwen2.5:7b-like tag — run: ollama pull qwen2.5:7b"
+                Write-Host "  WARN: no qwen2.5:7b-like tag - run: ollama pull qwen2.5:7b"
             }
         } catch {
-            Write-Host "  WARN: could not parse tags JSON — $($_.Exception.Message)"
+            Write-Host "  WARN: could not parse tags JSON - $($_.Exception.Message)"
         }
     }
 }
@@ -71,7 +72,7 @@ Write-Host ""
 Write-Host "LM Studio @ $LmHost"
 $models = Test-JsonGet "$LmHost/models"
 if (-not $models.Ok) {
-    Write-Host "  FAIL: not reachable — $($models.Body)"
+    Write-Host "  FAIL: not reachable - $($models.Body)"
     Write-Host "  Tip: open LM Studio, load Qwen2.5-7B Instruct Q4_K_M, start local server on port 1234, Vulkan GPU."
 } else {
     try {
@@ -87,7 +88,7 @@ if (-not $models.Ok) {
             Write-Host "  WARN: no qwen2.5:7b-like id loaded"
         }
     } catch {
-        Write-Host "  WARN: could not parse models JSON — $($_.Exception.Message)"
+        Write-Host "  WARN: could not parse models JSON - $($_.Exception.Message)"
         Write-Host "  raw: $($models.Body.Substring(0, [Math]::Min(200, $models.Body.Length)))"
     }
 }
@@ -98,7 +99,7 @@ Write-Host "  - Prefer Ollama Vulkan build or LM Studio Vulkan backend for RX 57
 Write-Host "  - Dispatcher budget: Qwen2.5-7B Q4_K_M ~4.8 GB VRAM; avoid loading a second 7B at once."
 $vulkan = Get-Command vulkaninfo -ErrorAction SilentlyContinue
 if ($vulkan) {
-    Write-Host "  - vulkaninfo found at $($vulkan.Source) — run: vulkaninfo --summary"
+    Write-Host "  - vulkaninfo found at $($vulkan.Source) - run: vulkaninfo --summary"
     try {
         $summary = & vulkaninfo --summary 2>&1 | Out-String
         if ($summary -match 'AMD|Radeon|5700') {

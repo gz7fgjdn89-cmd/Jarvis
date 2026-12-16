@@ -200,19 +200,47 @@ function api() {
   return window.pywebview && window.pywebview.api;
 }
 
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error("timeout"));
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function waitApi(timeoutMs = 12000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const bridge = api();
     if (bridge) {
       try {
+        // Bounded ping: a hung js_api round-trip must not stall boot forever.
         if (typeof bridge.ping === "function") {
-          await bridge.ping();
+          await withTimeout(bridge.ping(), 750);
         }
         bridgeReady = true;
         return bridge;
       } catch (err) {
         // API object present but not ready yet — keep polling.
+        // If ping itself blocks the UI thread (sync host object), Python
+        // jarvisForceInteractive + BOOT_MAX_MS still unlock the overlay.
       }
     }
     await new Promise((r) => setTimeout(r, 50));
@@ -246,11 +274,10 @@ async function speakSafe(text) {
   const bridge = api();
   if (!bridge || !text) return;
   try {
+    // Never fall back to sync speak() — edge-tts / SAPI blocks the WebView2 thread.
     if (typeof bridge.speak_async === "function") {
       await bridge.speak_async(String(text).slice(0, 400));
-      return;
     }
-    await bridge.speak(String(text).slice(0, 400));
   } catch (err) {
     /* non-fatal */
   }
@@ -312,18 +339,20 @@ async function resolveDesktopConfirm(confirm) {
   setTurnControlsDisabled(true);
   setStatus(confirm ? "Acting…" : "Idle");
   try {
-    if (typeof bridge.confirm_desktop_action_async === "function") {
-      const accepted = await bridge.confirm_desktop_action_async(Boolean(confirm));
-      if (accepted && accepted.accepted === false) {
-        turnBusy = false;
-        setTurnControlsDisabled(updateBusy);
-        addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
-        setStatus("Idle");
-      }
+    if (typeof bridge.confirm_desktop_action_async !== "function") {
+      turnBusy = false;
+      setTurnControlsDisabled(updateBusy);
+      addMessage("jarvis", "Bridge outdated — close HUD and re-open after git pull / pip install.");
+      setStatus("Idle");
       return;
     }
-    const result = await bridge.confirm_desktop_action(Boolean(confirm));
-    finishTurn(result);
+    const accepted = await bridge.confirm_desktop_action_async(Boolean(confirm));
+    if (accepted && accepted.accepted === false) {
+      turnBusy = false;
+      setTurnControlsDisabled(updateBusy);
+      addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
+      setStatus("Idle");
+    }
   } catch (err) {
     turnBusy = false;
     setTurnControlsDisabled(updateBusy);
@@ -465,29 +494,35 @@ async function sendTurn(text, opts) {
   // Bridge pushes Thinking… / Searching… / Analyzing… via status callbacks.
   setStatus(text ? "Thinking…" : "Watching…");
   try {
-    if (typeof bridge.run_smoke_turn_async === "function") {
-      const accepted = await bridge.run_smoke_turn_async(text || "");
-      if (accepted && accepted.accepted === false) {
-        turnBusy = false;
-        setTurnControlsDisabled(updateBusy);
-        setStatus("Idle");
-        addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
-        return;
-      }
-      clearTurnUnlockTimer();
-      turnUnlockTimer = setTimeout(() => {
-        if (turnBusy) {
-          finishTurn({
-            ok: false,
-            reply: "Timed out waiting for Jarvis — try again.",
-            status: "Idle",
-          });
-        }
-      }, 180000);
+    // Sync run_smoke_turn blocks WebView2 for the whole Ollama/VLM call — never use it.
+    if (typeof bridge.run_smoke_turn_async !== "function") {
+      turnBusy = false;
+      setTurnControlsDisabled(updateBusy);
+      setStatus("Idle");
+      addMessage(
+        "jarvis",
+        "Bridge outdated — close HUD, git pull, pip install -e \".[windows]\", then re-open."
+      );
       return;
     }
-    const result = await bridge.run_smoke_turn(text || "");
-    finishTurn(result);
+    const accepted = await bridge.run_smoke_turn_async(text || "");
+    if (accepted && accepted.accepted === false) {
+      turnBusy = false;
+      setTurnControlsDisabled(updateBusy);
+      setStatus("Idle");
+      addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
+      return;
+    }
+    clearTurnUnlockTimer();
+    turnUnlockTimer = setTimeout(() => {
+      if (turnBusy) {
+        finishTurn({
+          ok: false,
+          reply: "Timed out waiting for Jarvis — try again.",
+          status: "Idle",
+        });
+      }
+    }, 180000);
   } catch (err) {
     turnBusy = false;
     setTurnControlsDisabled(updateBusy);
@@ -543,18 +578,20 @@ btnMic.addEventListener("click", async (ev) => {
   setTurnControlsDisabled(true);
   setStatus("Listening…");
   try {
-    if (typeof bridge.listen_async === "function") {
-      const accepted = await bridge.listen_async();
-      if (accepted && accepted.accepted === false) {
-        listenBusy = false;
-        setTurnControlsDisabled(turnBusy || updateBusy);
-        setStatus("Idle");
-        addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
-      }
+    if (typeof bridge.listen_async !== "function") {
+      listenBusy = false;
+      setTurnControlsDisabled(turnBusy || updateBusy);
+      setStatus("Idle");
+      addMessage("jarvis", "Bridge outdated — re-open after git pull / pip install.");
       return;
     }
-    const result = await bridge.listen();
-    window.jarvisOnListen(result);
+    const accepted = await bridge.listen_async();
+    if (accepted && accepted.accepted === false) {
+      listenBusy = false;
+      setTurnControlsDisabled(turnBusy || updateBusy);
+      setStatus("Idle");
+      addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
+    }
   } catch (err) {
     listenBusy = false;
     setTurnControlsDisabled(turnBusy || updateBusy);
@@ -595,19 +632,22 @@ async function runUpdate(confirmDirty) {
   setTurnControlsDisabled(true);
   setStatus("Updating…");
   try {
-    if (typeof bridge.apply_updates_async === "function") {
-      const accepted = await bridge.apply_updates_async(Boolean(confirmDirty));
-      if (accepted && accepted.accepted === false) {
-        updateBusy = false;
-        setUpdateDisabled(false);
-        setTurnControlsDisabled(turnBusy);
-        setStatus("Idle");
-        addMessage("jarvis", (accepted && accepted.message) || "Update already in progress");
-      }
+    if (typeof bridge.apply_updates_async !== "function") {
+      updateBusy = false;
+      setUpdateDisabled(false);
+      setTurnControlsDisabled(turnBusy);
+      setStatus("Idle");
+      addMessage("jarvis", "Bridge outdated — re-open after git pull / pip install.");
       return;
     }
-    const result = await bridge.apply_updates(Boolean(confirmDirty));
-    window.jarvisOnUpdateApply(result);
+    const accepted = await bridge.apply_updates_async(Boolean(confirmDirty));
+    if (accepted && accepted.accepted === false) {
+      updateBusy = false;
+      setUpdateDisabled(false);
+      setTurnControlsDisabled(turnBusy);
+      setStatus("Idle");
+      addMessage("jarvis", (accepted && accepted.message) || "Update already in progress");
+    }
   } catch (err) {
     updateBusy = false;
     setUpdateDisabled(false);
@@ -639,19 +679,22 @@ btnUpdate.addEventListener("click", async (ev) => {
   setTurnControlsDisabled(true);
   setStatus("Checking updates…");
   try {
-    if (typeof bridge.check_for_updates_async === "function") {
-      const accepted = await bridge.check_for_updates_async();
-      if (accepted && accepted.accepted === false) {
-        updateBusy = false;
-        setUpdateDisabled(false);
-        setTurnControlsDisabled(turnBusy);
-        setStatus("Idle");
-        addMessage("jarvis", (accepted && accepted.message) || "Update already in progress");
-      }
+    if (typeof bridge.check_for_updates_async !== "function") {
+      updateBusy = false;
+      setUpdateDisabled(false);
+      setTurnControlsDisabled(turnBusy);
+      setStatus("Idle");
+      addMessage("jarvis", "Bridge outdated — re-open after git pull / pip install.");
       return;
     }
-    const checked = await bridge.check_for_updates();
-    window.jarvisOnUpdateCheck(checked);
+    const accepted = await bridge.check_for_updates_async();
+    if (accepted && accepted.accepted === false) {
+      updateBusy = false;
+      setUpdateDisabled(false);
+      setTurnControlsDisabled(turnBusy);
+      setStatus("Idle");
+      addMessage("jarvis", (accepted && accepted.message) || "Update already in progress");
+    }
   } catch (err) {
     updateBusy = false;
     setUpdateDisabled(false);
@@ -716,16 +759,8 @@ async function bootHud() {
   bootBridgeDone = true;
   finishBootOverlay(false);
   focusComposer();
-  try {
-    if (typeof bridge.on_launch_update_check_async === "function") {
-      await bridge.on_launch_update_check_async();
-      return;
-    }
-    const launch = await bridge.on_launch_update_check();
-    window.jarvisOnLaunchUpdate(launch);
-  } catch (err) {
-    // Non-fatal: HUD still works offline / without git remote.
-  }
+  // Launch update check is scheduled from Python (app.py) after paint so boot
+  // never awaits git fetch / evaluate_js on the WebView2 js_api thread.
 }
 
 window.addEventListener("pywebviewready", () => {

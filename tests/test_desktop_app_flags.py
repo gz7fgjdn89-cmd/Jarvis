@@ -72,7 +72,17 @@ def test_boot_overlay_markup_and_guards():
     assert "jarvisBridgeReady" in app_py
     assert "jarvisForceInteractive" in app_py
     assert "force-interactive" in app_py or "_force_interactive" in app_py
+    assert "schedule_launch_update_check" in app_py
     assert "schedule_ui_restart" not in app_py  # restart lives in updater
+    # Boot must not await sync/heavy bridge calls; brain/Ollama stay off js_api thread.
+    assert "withTimeout" in js
+    assert "run_smoke_turn_async" in js
+    assert "await bridge.run_smoke_turn(" not in js
+    assert "await bridge.on_launch_update_check(" not in js
+    assert "await bridge.speak(" not in js
+    assert "await bridge.listen()" not in js
+    assert "await bridge.check_for_updates()" not in js
+    assert "await bridge.apply_updates(" not in js
     updater = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -83,3 +93,20 @@ def test_boot_overlay_markup_and_guards():
     assert "launch-jarvis.vbs" in updater
     assert "console_python" in updater
     assert "resolve_git_exe" in updater
+
+
+def test_check_local_inference_ps1_is_ascii():
+    """PowerShell 5.1 chokes on UTF-8 em-dashes / smart quotes without BOM."""
+    ps1 = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows"
+        / "check-local-inference.ps1"
+    )
+    data = ps1.read_bytes()
+    assert data[:3] != b"\xef\xbb\xbf"
+    non_ascii = [b for b in data if b > 127]
+    assert not non_ascii, f"non-ASCII bytes: {non_ascii[:12]!r}"
+    text = data.decode("ascii")
+    assert 'Write-Host "Ollama @ $OllamaHost"' in text
+    assert "ASCII-only" in text

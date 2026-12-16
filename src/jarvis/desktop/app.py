@@ -139,6 +139,11 @@ def run_desktop() -> int:
             threading.Timer(5.5, _force_interactive).start()
         except Exception as exc:
             log.debug("force-interactive schedule: %s", exc)
+        # git fetch on launch must not ride a js_api await during boot (WebView2 freeze).
+        try:
+            bridge.schedule_launch_update_check(delay_sec=2.0)
+        except Exception as exc:
+            log.debug("launch update schedule: %s", exc)
 
     log.info("Starting JARVIS HUD (always on top); log=%s", log_path)
     # Private HTTP server: file:// + WebView2 is flaky for js_api when the
