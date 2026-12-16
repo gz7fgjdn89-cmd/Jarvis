@@ -111,6 +111,76 @@ def test_smoke_turn_web_search_uses_brain():
     assert result.get("desktop_action") is False
 
 
+def test_smoke_turn_search_up_on_the_web_routes_web_search():
+    """HUD MIC/text 'search up … on the web' must hit Phase 2 web_search (not local-only)."""
+    brain = _FakeBrain()
+    bridge = JarvisBridge(window=None, brain=brain)
+    statuses: list[str] = []
+    bridge.status.on_change(statuses.append)
+    phrase = "search up the definition of grey on the web"
+    result = bridge.run_smoke_turn(phrase)
+    assert result["ok"] is True
+    assert result["brain"] is True
+    assert result["intent"] == "web_search"
+    assert result["search_provider"] == "duckduckgo"
+    assert "Searching…" in statuses
+    assert bridge._pending_desktop is None
+    assert result.get("desktop_action") is False
+    assert brain.calls == [phrase]
+
+
+def test_bridge_stores_window_as_private():
+    """Public ``window`` on js_api triggers pywebview native AccessibilityObject recursion."""
+    bridge = JarvisBridge(window=None)
+    assert "window" not in bridge.__dict__
+    assert bridge._window is None
+    sentinel = object()
+    bridge.bind_window(sentinel)
+    assert bridge._window is sentinel
+    assert "window" not in bridge.__dict__
+
+
+def test_real_orchestrator_hud_web_phrase(monkeypatch):
+    """End-to-end: real BrainOrchestrator classifies HUD web phrasing → web_search path."""
+    from unittest.mock import patch
+
+    from jarvis.core.orchestrator import BrainOrchestrator
+    from jarvis.tools.web_search import WebSearchResult
+
+    orch = BrainOrchestrator()
+    phrase = "search up the definition of grey on the web"
+    assert orch.classify_intent(phrase) == "web_search"
+    fake = WebSearchResult(
+        ok=True,
+        query="the definition of grey",
+        summary="1. Grey\n   URL: https://example.com/grey",
+        hits=[{"title": "Grey", "url": "https://example.com/grey", "snippet": "color"}],
+        provider="duckduckgo",
+    )
+    local = ChatTurn(
+        intent="web_search",
+        lane="local",
+        engine="ollama",
+        model="qwen2.5:7b",
+        text="Grey is a neutral color between black and white.",
+        ok=True,
+        reason="local ollama",
+    )
+    bridge = JarvisBridge(window=None, brain=orch)
+    with patch.object(orch.web_search, "search", return_value=fake) as search:
+        with patch.object(orch, "_chat_local", return_value=local):
+            result = bridge.run_smoke_turn(phrase)
+    assert result["ok"] is True
+    assert result["brain"] is True
+    assert result["intent"] == "web_search"
+    assert result["search_provider"] == "duckduckgo"
+    assert "Grey" in result["reply"] or "grey" in result["reply"].lower()
+    assert search.called
+    queried = search.call_args.args[0]
+    assert "grey" in queried.lower()
+    assert "on the web" not in queried.lower()
+
+
 def test_screen_ask_upgrades_stub_to_auto(monkeypatch):
     seen: dict[str, str] = {}
 

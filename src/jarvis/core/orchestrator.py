@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +21,36 @@ log = logging.getLogger(__name__)
 
 Intent = Literal["simple_chat", "complex_code", "deep_reasoning", "web_search", "unknown"]
 Lane = Literal["local", "grok", "error"]
+
+# Strong web-search phrasing (HUD MIC/text + CLI). Keyword counting alone misses
+# "search up … on the web" because hints listed "search for" / "search the web".
+_WEB_SEARCH_PHRASE_RE = re.compile(
+    r"(?:"
+    r"\bon the web\b|"
+    r"\bon the internet\b|"
+    r"\bsearch\s+up\b|"
+    r"\bsearch\s+the\s+web\b|"
+    r"\bsearch\s+for\b|"
+    r"\bweb\s*search\b|"
+    r"\blook\s+up\b|"
+    r"\blook\s+online\b|"
+    r"\bfind\s+online\b|"
+    r"\bfind\s+on\s+the\s+web\b|"
+    r"\bgoogle\b|"
+    r"\bbing\b|"
+    r"\blatest\s+news\b|"
+    r"\bcurrent\s+events\b|"
+    r"\bnews\s+about\b|"
+    r"\bwhat(?:'s|\s+is)\s+the\s+latest\b|"
+    r"\bdefinition\s+of\b"
+    r")",
+    re.I,
+)
+# "search/look/find … online" without requiring "look up" as a contiguous phrase
+_WEB_SEARCH_VERB_ONLINE_RE = re.compile(
+    r"\b(?:search|look|find|google|bing)\b.{0,48}\b(?:online|on\s+the\s+web|on\s+the\s+internet)\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -76,6 +107,18 @@ class BrainOrchestrator:
                 search_cfg.setdefault(key, value)
         self.web_search = web_search or WebSearchTool(search_cfg, config_dir=config_dir)
 
+    @staticmethod
+    def looks_like_web_search(message: str) -> bool:
+        """True for 'search … on the web' / 'look up … online' style asks."""
+        text = (message or "").lower().strip()
+        if not text:
+            return False
+        if text.startswith("/search") or "web_search" in text:
+            return True
+        if _WEB_SEARCH_PHRASE_RE.search(text):
+            return True
+        return _WEB_SEARCH_VERB_ONLINE_RE.search(text) is not None
+
     def classify_intent(self, message: str) -> Intent:
         text = message.lower().strip()
         hints = self.routing.get("intent_hints") or {}
@@ -98,9 +141,20 @@ class BrainOrchestrator:
             return "deep_reasoning"
         if text.startswith("/search") or "web_search" in text:
             return "web_search"
+        # Strong web cues beat keyword ties (e.g. simple_chat "what is" vs "on the web").
+        if self.looks_like_web_search(text):
+            return "web_search"
         best = max(scores, key=lambda k: scores[k])
         if scores[best] == 0:
             return "simple_chat"
+        # Prefer web_search when tied with simple_chat.
+        if (
+            scores["web_search"] > 0
+            and scores["web_search"] >= scores["simple_chat"]
+            and scores["web_search"] >= scores["complex_code"]
+            and scores["web_search"] >= scores["deep_reasoning"]
+        ):
+            return "web_search"
         if best == "complex_code":
             return "complex_code"
         if best == "deep_reasoning":

@@ -50,6 +50,10 @@ def test_intent_classification_simple_vs_heavy():
     assert orch.classify_intent("please refactor the multi-file architecture") == "complex_code"
     assert orch.classify_intent("prove the tradeoffs with deep analysis") == "deep_reasoning"
     assert orch.classify_intent("search for AMD Vulkan drivers") == "web_search"
+    assert (
+        orch.classify_intent("search up the definition of grey on the web")
+        == "web_search"
+    )
 
 
 def test_force_complex_code_routes_to_grok_without_key(monkeypatch):

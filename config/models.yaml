@@ -63,19 +63,24 @@ routing:
       - hi
       - thanks
       - summarize
-      - what is
       - explain briefly
     web_search:
       - search for
+      - search up
       - search the web
+      - on the web
+      - on the internet
       - web search
       - look up
+      - look online
       - google
       - find online
+      - find on the web
       - latest news
       - what's the latest
       - news about
       - current events
+      - definition of
 
 # Phase 2 — local SearXNG (optional Docker) + DuckDuckGo HTML fallback (day one).
 web_search:

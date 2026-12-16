@@ -97,7 +97,7 @@ pip install -e ".[windows]"
 
 Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
 
-HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip via `python.exe` (never `pythonw`), then restarts through the same VBS/BAT launcher.
+HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip via `python.exe` (never `pythonw`), then **exits the old HUD first** and relaunches via the same VBS/BAT launcher only after the old PID is gone (avoids a frozen zombie window under a second WebView2).
 
 ## HUD clicks dead / crash after Desktop launch (hardened)
 
@@ -143,6 +143,8 @@ CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis u
 |------|--------|
 | `hello` / normal Q&A | Local Qwen2.5-7B via Ollama or LM Studio |
 | `search for AMD Vulkan drivers` | Phase 2 web search → local synthesize |
+| `search up the definition of grey on the web` | Same web_search path (HUD MIC/text) |
+| `look up … online` | Phase 2 web search → local synthesize |
 | `refactor the multi-file architecture` | Grok 4.7 outsource (`XAI_API_KEY`) |
 | `what's on screen?` | Legacy capture → local VLM describe |
 

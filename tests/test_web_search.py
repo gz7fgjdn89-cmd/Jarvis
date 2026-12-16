@@ -44,6 +44,11 @@ def test_extract_search_query_strips_prefixes():
     assert extract_search_query("look up current events") == "current events"
     assert extract_search_query("/search vulkan drivers") == "/search vulkan drivers"
     assert extract_search_query("hello there") == "hello there"
+    assert (
+        extract_search_query("search up the definition of grey on the web")
+        == "the definition of grey"
+    )
+    assert extract_search_query("look up grey online") == "grey"
 
 
 def test_format_hits_for_prompt():
@@ -128,6 +133,16 @@ def test_intent_web_search():
     assert orch.classify_intent("look up current events about Vulkan") == "web_search"
     assert orch.classify_intent("/search qwen2.5") == "web_search"
     assert orch.classify_intent("hello there") == "simple_chat"
+    # Ferdinand HUD phrasing — must not fall through to simple_chat / local-only reply.
+    assert (
+        orch.classify_intent("search up the definition of grey on the web")
+        == "web_search"
+    )
+    assert orch.classify_intent("look up the definition of grey online") == "web_search"
+    assert orch.classify_intent("find the meaning of grey on the internet") == "web_search"
+    assert BrainOrchestrator.looks_like_web_search(
+        "search up the definition of grey on the web"
+    )
 
 
 def test_orchestrator_web_search_injects_hits_then_synthesizes():

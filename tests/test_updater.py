@@ -6,6 +6,7 @@ from typing import Sequence
 
 from jarvis.desktop.updater import (
     apply_updates,
+    build_restart_wait_cmd,
     check_updates,
     console_python,
     gui_python,
@@ -165,3 +166,22 @@ def test_apply_uses_console_python_not_pythonw(tmp_path: Path, monkeypatch):
     pip_calls = [c for c in fake.calls if len(c) >= 3 and c[1] == "-m" and c[2] == "pip"]
     assert pip_calls
     assert Path(pip_calls[0][0]).name.lower() == "python.exe"
+
+
+def test_build_restart_wait_cmd_waits_for_old_pid(tmp_path: Path, monkeypatch):
+    """Update restart must not launch a second HUD until the old PID is gone."""
+    monkeypatch.setattr("jarvis.desktop.updater.sys.platform", "win32")
+    scripts = tmp_path / "scripts" / "windows"
+    scripts.mkdir(parents=True)
+    vbs = scripts / "launch-jarvis.vbs"
+    vbs.write_text("' launch\r\n", encoding="ascii")
+    text = build_restart_wait_cmd(tmp_path, old_pid=4242)
+    assert "4242" in text
+    assert "tasklist" in text
+    assert ":wait" in text
+    assert "launch-jarvis.vbs" in text
+    assert "wscript" in text.lower()
+    # Must not start HUD before the wait loop.
+    wait_idx = text.index(":wait")
+    launch_idx = text.index(":launch")
+    assert wait_idx < launch_idx

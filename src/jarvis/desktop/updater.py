@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -338,12 +339,72 @@ def _launcher_bat(root: Path) -> Path | None:
     return bat if bat.is_file() else None
 
 
+def _hud_launch_argv(root: Path) -> list[str]:
+    """Argv that opens a fresh HUD (same path as Desktop icon when possible)."""
+    if sys.platform == "win32":
+        vbs = _launcher_vbs(root)
+        if vbs is not None:
+            wscript = (
+                Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                / "System32"
+                / "wscript.exe"
+            )
+            return [
+                str(wscript) if wscript.is_file() else "wscript.exe",
+                "//B",
+                "//Nologo",
+                str(vbs),
+            ]
+        bat = _launcher_bat(root)
+        if bat is not None:
+            return ["cmd.exe", "/c", str(bat)]
+    return [gui_python(), "-m", "jarvis.cli", "ui"]
+
+
+def build_restart_wait_cmd(root: Path, old_pid: int) -> str:
+    """
+    ASCII cmd.exe script: wait until ``old_pid`` exits, settle, then relaunch HUD.
+
+    Spawning a second WebView2 while the old HUD is still alive leaves a frozen
+    zombie window; Ferdinand had to close the old one before the new HUD appeared.
+    """
+    launch = _hud_launch_argv(root)
+    # Quote each arg for cmd; paths may contain spaces.
+    launch_line = " ".join(f'"{a}"' if " " in a or a.endswith(".vbs") else a for a in launch)
+    # Keep ASCII-only (WScript / cmd safe). Self-delete after launch.
+    return "\r\n".join(
+        [
+            "@echo off",
+            "setlocal EnableExtensions",
+            f'set "TARGET_PID={int(old_pid)}"',
+            "set \"N=0\"",
+            ":wait",
+            'tasklist /FI "PID eq %TARGET_PID%" 2>nul | find "%TARGET_PID%" >nul',
+            "if errorlevel 1 goto launch",
+            "timeout /t 1 /nobreak >nul",
+            "set /a N+=1",
+            "if %N% GEQ 45 goto launch",
+            "goto wait",
+            ":launch",
+            "rem Brief settle so WebView2 / Edge releases the old process.",
+            "ping -n 2 127.0.0.1 >nul",
+            f"cd /d \"{root}\"",
+            launch_line,
+            'del "%~f0" >nul 2>&1',
+            "",
+        ]
+    )
+
+
 def schedule_ui_restart(delay_sec: float = 0.8) -> None:
     """
-    Spawn a fresh HUD then hard-exit this process.
+    Hard-exit this HUD, then relaunch only after the old PID is gone.
 
     Prefers the Desktop VBS/BAT launcher so git PATH, deps ensure, and pythonw
     handling match a normal double-click — no PowerShell.
+
+    Order matters: never start a second WebView2 while this process still owns
+    the frozen old window (Update left a zombie HUD until Ferdinand closed it).
     """
 
     def _restart() -> None:
@@ -366,37 +427,20 @@ def schedule_ui_restart(delay_sec: float = 0.8) -> None:
             log.error("Cannot open restart log: %s", exc)
             log_fh = subprocess.DEVNULL
 
+        my_pid = os.getpid()
         try:
-            vbs = _launcher_vbs(root) if sys.platform == "win32" else None
-            bat = _launcher_bat(root) if sys.platform == "win32" else None
-            if vbs is not None:
-                # wscript.exe runs the silent launcher (same as Desktop shortcut).
-                wscript = (
-                    Path(os.environ.get("SystemRoot", r"C:\Windows"))
-                    / "System32"
-                    / "wscript.exe"
+            if sys.platform == "win32":
+                helper = log_dir / "jarvis-restart-once.cmd"
+                helper.write_text(
+                    build_restart_wait_cmd(root, my_pid), encoding="ascii", errors="replace"
                 )
-                cmd = [
-                    str(wscript) if wscript.is_file() else "wscript.exe",
-                    "//B",
-                    "//Nologo",
-                    str(vbs),
-                ]
-                log.info("Restarting HUD via VBS launcher: %s", vbs)
-                subprocess.Popen(
-                    cmd,
-                    cwd=str(root),
-                    stdout=log_fh,
-                    stderr=log_fh,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                    env=env,
-                    close_fds=True,
+                log.info(
+                    "Restarting HUD after PID %s exits (helper=%s)",
+                    my_pid,
+                    helper,
                 )
-            elif bat is not None:
-                log.info("Restarting HUD via BAT launcher: %s", bat)
                 subprocess.Popen(
-                    ["cmd.exe", "/c", str(bat)],
+                    ["cmd.exe", "/c", str(helper)],
                     cwd=str(root),
                     stdout=log_fh,
                     stderr=log_fh,
@@ -406,23 +450,28 @@ def schedule_ui_restart(delay_sec: float = 0.8) -> None:
                     close_fds=True,
                 )
             else:
-                python = gui_python()
-                log.info("Restarting HUD via %s -m jarvis.cli ui", python)
+                # POSIX: wait for our PID, then relaunch (no second concurrent HUD).
+                launch = _hud_launch_argv(root)
+                wait_script = (
+                    f"while kill -0 {my_pid} 2>/dev/null; do sleep 0.4; done; "
+                    f"sleep 0.6; cd {shlex.quote(str(root))} && exec "
+                    + " ".join(shlex.quote(a) for a in launch)
+                )
+                log.info("Restarting HUD after PID %s exits (sh)", my_pid)
                 subprocess.Popen(
-                    [python, "-m", "jarvis.cli", "ui"],
+                    ["/bin/sh", "-c", wait_script],
                     cwd=str(root),
                     stdout=log_fh,
                     stderr=log_fh,
                     stdin=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                    start_new_session=(sys.platform != "win32"),
+                    start_new_session=True,
                     env=env,
                     close_fds=True,
                 )
         except Exception as exc:
-            log.error("Failed to relaunch UI: %s", exc)
+            log.error("Failed to schedule HUD relaunch: %s", exc)
             return
-        # Hard exit so pywebview cannot keep the old process alive.
+        # Hard exit NOW — waiter above launches only after this process is gone.
         os._exit(0)
 
     timer = threading.Timer(delay_sec, _restart)
