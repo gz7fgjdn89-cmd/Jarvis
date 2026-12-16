@@ -72,7 +72,10 @@ RUN useradd -m -s /bin/bash -u 1000 jarvis \
     && chown -R jarvis:jarvis /home/jarvis
 
 COPY start.sh /usr/local/bin/jarvis-sandbox-start
-RUN chmod +x /usr/local/bin/jarvis-sandbox-start
+# Strip CRLF if the Windows checkout / build context rewrote the script
+# (shebang "bash\r" → exit 127 → Restarting → noVNC ERR_EMPTY_RESPONSE).
+RUN sed -i 's/\r$//' /usr/local/bin/jarvis-sandbox-start \
+    && chmod +x /usr/local/bin/jarvis-sandbox-start
 
 WORKDIR /home/jarvis
 

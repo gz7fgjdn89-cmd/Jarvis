@@ -27,6 +27,20 @@ def test_blueprint_config_files_exist():
     assert (root / "sandbox_vm" / "docker-compose.yml").is_file()
     assert (root / "sandbox_vm" / "start.sh").is_file()
     assert (root / "scripts" / "windows" / "check-local-inference.ps1").is_file()
+    assert (root / ".gitattributes").is_file()
+
+
+def test_sandbox_entrypoint_is_lf():
+    """CRLF shebang → 'bash\\r' exit 127 → Restarting → noVNC ERR_EMPTY_RESPONSE."""
+    root = repo_root()
+    start = (root / "sandbox_vm" / "start.sh").read_bytes()
+    assert b"\r\n" not in start, "sandbox_vm/start.sh must be LF (not CRLF)"
+    assert start.startswith(b"#!/usr/bin/env bash\n")
+    gitattributes = (root / ".gitattributes").read_text(encoding="utf-8")
+    assert "eol=lf" in gitattributes
+    assert "start.sh" in gitattributes
+    dockerfile = (root / "sandbox_vm" / "Dockerfile").read_text(encoding="utf-8")
+    assert "sed" in dockerfile and r"\r" in dockerfile
 
 
 def test_models_yaml_routing_rules():

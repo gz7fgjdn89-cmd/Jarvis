@@ -76,7 +76,8 @@ Host-only type/focus/click remain gated (`configs/safety.yaml` → `desktop.dry_
 
 ## Troubleshooting
 
+- **`ERR_EMPTY_RESPONSE` on :6080 / container `Restarting (127)`:** almost always CRLF in `start.sh`. Check with `docker logs jarvis-sandbox` — if you see `/usr/bin/env: 'bash\r': No such file or directory`, rebuild after pulling a commit with `.gitattributes` + Dockerfile `sed` CRLF strip (`docker compose up -d --build --force-recreate`).
 - **Build fails fetching Chrome:** check Docker network / proxy; rebuild when online.
-- **noVNC blank:** wait ~20s for XFCE; `docker logs jarvis-sandbox`.
+- **noVNC blank (page loads, black desktop):** wait ~20s for XFCE; `docker logs jarvis-sandbox`.
 - **`jarvis sandbox status` → docker missing:** install Docker Desktop and ensure `docker` is on PATH for the same shell that runs Jarvis.
 - **WSL2 memory:** Docker Desktop → Settings → Resources — give ≥2 GB RAM for XFCE + Chrome.

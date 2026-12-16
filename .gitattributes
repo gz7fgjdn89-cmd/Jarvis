@@ -1,0 +1,13 @@
+# Keep Unix scripts LF even when Windows core.autocrlf=true.
+# CRLF in sandbox_vm/start.sh breaks the Linux shebang inside Docker:
+#   /usr/bin/env: 'bash\r': No such file or directory  (exit 127)
+# → container Restarting → localhost:6080 ERR_EMPTY_RESPONSE.
+*.sh text eol=lf
+sandbox_vm/start.sh text eol=lf
+sandbox_vm/Dockerfile text eol=lf
+sandbox_vm/docker-compose.yml text eol=lf
+
+# Windows helper scripts stay CRLF-friendly on checkout.
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
