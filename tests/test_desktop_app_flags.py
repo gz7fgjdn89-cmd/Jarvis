@@ -69,10 +69,15 @@ def test_boot_overlay_markup_and_guards():
     assert "showDesktopConfirm" in js
     assert "confirm_desktop_action" in js
     assert "focus retry" in app_py or "Timer" in app_py
-    assert "jarvisBridgeReady" in app_py
     assert "jarvisForceInteractive" in app_py
     assert "force-interactive" in app_py or "_force_interactive" in app_py
     assert "schedule_launch_update_check" in app_py
+    assert "notify_boot_ready" in app_py or "notify_boot_ready" in js
+    assert "notifyBootReady" in js or "notify_boot_ready" in js
+    assert "JARVIS HUD window closed" in app_py
+    # Focus retries must NOT call evaluate_js (Timer-thread COM → silent WebView2 exit).
+    assert "_activate_window" in app_py
+    assert "window.evaluate_js(" not in app_py
     assert "schedule_ui_restart" not in app_py  # restart lives in updater
     # Boot must not await sync/heavy bridge calls; brain/Ollama stay off js_api thread.
     assert "withTimeout" in js

@@ -65,6 +65,18 @@ function focusComposer() {
   }
 }
 
+function notifyBootReady() {
+  try {
+    const bridge = api();
+    if (bridge && typeof bridge.notify_boot_ready === "function") {
+      // Fire-and-forget: unlocks Python JS pushes + deferred launch update check.
+      Promise.resolve(bridge.notify_boot_ready()).catch(() => {});
+    }
+  } catch (e) {
+    /* ignore */
+  }
+}
+
 function finishBootOverlay(force) {
   if (bootInteractive) return;
   if (!force && (!bootAnimDone || !bootBridgeDone)) return;
@@ -89,6 +101,7 @@ function finishBootOverlay(force) {
     }, 500);
   }
   document.body.classList.remove("booting");
+  notifyBootReady();
   // WebView2 from hidden .vbs often needs staggered focus after overlay fade.
   focusComposer();
   setTimeout(focusComposer, 120);
@@ -759,8 +772,8 @@ async function bootHud() {
   bootBridgeDone = true;
   finishBootOverlay(false);
   focusComposer();
-  // Launch update check is scheduled from Python (app.py) after paint so boot
-  // never awaits git fetch / evaluate_js on the WebView2 js_api thread.
+  // Launch update check is scheduled from Python after notify_boot_ready + settle
+  // so boot never races git fetch / evaluate_js against WebView2 mid-open.
 }
 
 window.addEventListener("pywebviewready", () => {

@@ -88,7 +88,7 @@ HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip vi
 3. `file://` UI made js_api flaky; long sync js_api calls (capture / VLM / `git fetch` / edge-tts) freeze or kill WebView2.
 4. Eager `pyttsx3`/SAPI init under `pythonw` + hidden VBS can hang before the window paints.
 
-**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak / listen; **serialized ActionQueue** (debounce + one-slot turn queue; Update stays disabled while checking/applying); lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
+**Fix in tree:** `easy_drag=False`, `text_select=True`, `http_server=True`, `private_mode`, Windows `gui=edgechromium`, focus-on-ready; async turn / update / speak / listen; **serialized ActionQueue** (debounce + one-slot turn queue; Update stays disabled while checking/applying); **serialized JS eval queue** + boot-ready gate (no Timer-thread `evaluate_js`; launch `git fetch` waits for overlay unlock); lazy SAPI; launch + UI logs under `out\`. Pull / tap ↻ to get it.
 
 **Fast taps / Update first:** SEND and ↻ are debounced and queued on one worker — never parallel capture+git on the WebView2 thread. ↻ stays disabled for the whole check→apply path.
 

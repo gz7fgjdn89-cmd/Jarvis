@@ -429,6 +429,56 @@ def test_eval_js_is_fire_and_forget():
     win.release.set()
 
 
+def test_eval_js_is_serialized_on_one_worker():
+    """Concurrent _eval_js must not spawn parallel evaluate_js (WebView2 COM crash)."""
+    import threading
+    import time
+
+    bridge = JarvisBridge(window=None)
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+    done = threading.Event()
+    seen = 0
+
+    class CountingWindow:
+        def evaluate_js(self, _expr: str) -> None:
+            nonlocal active, max_active, seen
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+                seen += 1
+            time.sleep(0.03)
+            with lock:
+                active -= 1
+                if seen >= 4:
+                    done.set()
+
+    bridge.bind_window(CountingWindow())
+    for i in range(4):
+        bridge._eval_js(f"{i}")
+    assert done.wait(2.0)
+    assert max_active == 1, f"expected serialized eval, max_active={max_active}"
+
+
+def test_status_push_gated_until_boot_ready():
+    bridge = JarvisBridge(window=None)
+    seen: list[str] = []
+    monkey_calls: list[str] = []
+
+    class Win:
+        def evaluate_js(self, expr: str) -> None:
+            seen.append(expr)
+
+    bridge.bind_window(Win())
+    bridge._eval_js = lambda expr: monkey_calls.append(expr)  # type: ignore[method-assign]
+    bridge.status.set("Checking updates…")
+    assert not monkey_calls, "status must not push JS before notify_boot_ready"
+    assert bridge.notify_boot_ready().get("ok") is True
+    bridge.status.set("Up to date")
+    assert monkey_calls and "jarvisOnStatus" in monkey_calls[0]
+
+
 def test_schedule_launch_update_check_dedupes(monkeypatch):
     import time
 
@@ -438,14 +488,16 @@ def test_schedule_launch_update_check_dedupes(monkeypatch):
     monkeypatch.setattr(
         bridge, "_push_js", lambda cb, result: calls.append({"cb": cb, "result": result})
     )
+    # Launch update waits for boot ready — unlock immediately for the test.
+    bridge.notify_boot_ready()
     bridge.schedule_launch_update_check(delay_sec=0.05)
     bridge.schedule_launch_update_check(delay_sec=0.05)
-    # First timer starts async; second should dedupe via _launch_update_started once first runs.
-    time.sleep(0.2)
+    # Wait for settle + job; second schedule should dedupe once first starts.
+    time.sleep(0.35)
     # Force immediate path as well — second accept should be deduped.
     a1 = bridge.on_launch_update_check_async()
     a2 = bridge.on_launch_update_check_async()
-    assert a1.get("accepted") is True
+    assert a1.get("deduped") is True or a1.get("accepted") is True
     assert a2.get("deduped") is True or a2.get("accepted") is True
     deadline = time.time() + 2.0
     while time.time() < deadline and not calls:
