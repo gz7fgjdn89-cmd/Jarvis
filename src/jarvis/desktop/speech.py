@@ -26,7 +26,7 @@ class SpeechIO:
     Windows-friendly speech helpers.
 
     TTS (preferred → fallback):
-      1. edge-tts neural British voice (en-GB-RyanNeural) — needs network
+      1. edge-tts neural British male (en-GB-OliverNeural) — needs network
       2. pyttsx3 SAPI5 — prefer UK/British voice names if installed
       3. stub log
 
@@ -39,17 +39,27 @@ class SpeechIO:
         self.cfg = cfg or {}
         self._engine: Any = None
         self._sapi_ready = False
-        self._tts_provider = str(_tts_cfg(self.cfg).get("provider", "edge")).lower()
-        self._edge_voice = str(
-            _tts_cfg(self.cfg).get("edge_voice", "en-GB-RyanNeural")
-        )
+        tts = _tts_cfg(self.cfg)
+        self._tts_provider = str(tts.get("provider", "edge")).lower()
+        # Oliver is the current edge-tts en-GB male neural; Ryan/Thomas were retired.
+        self._edge_voice = str(tts.get("edge_voice", "en-GB-OliverNeural"))
+        self._edge_rate = str(tts.get("edge_rate", "-8%"))
+        self._edge_pitch = str(tts.get("edge_pitch", "-2Hz"))
         self._sapi_prefer = list(
-            _tts_cfg(self.cfg).get(
+            tts.get(
                 "sapi_voice_prefer",
-                ["en-GB", "British", "United Kingdom", "George", "Hazel", "Ryan"],
+                [
+                    "en-GB",
+                    "British",
+                    "United Kingdom",
+                    "Oliver",
+                    "George",
+                    "Hazel",
+                    "Ryan",
+                ],
             )
         )
-        self._rate = int(_tts_cfg(self.cfg).get("rate", 175))
+        self._rate = int(tts.get("rate", 165))
         # Do NOT call pyttsx3.init() here. Under pythonw + hidden .vbs launch,
         # eager SAPI/COM init has hung or crashed the HUD before the window paints.
         self._probe_edge_only()
@@ -141,7 +151,12 @@ class SpeechIO:
             return {"ok": False, "stub": True, "message": "edge-tts not installed"}
 
         async def _synthesize(path: Path) -> None:
-            communicate = edge_tts.Communicate(text, self._edge_voice)
+            communicate = edge_tts.Communicate(
+                text,
+                self._edge_voice,
+                rate=self._edge_rate,
+                pitch=self._edge_pitch,
+            )
             await communicate.save(str(path))
 
         def _run_async(coro: Any) -> None:
@@ -169,6 +184,8 @@ class SpeechIO:
                 "stub": False,
                 "provider": "edge",
                 "voice": self._edge_voice,
+                "rate": self._edge_rate,
+                "pitch": self._edge_pitch,
                 "message": "spoken",
             }
         except Exception as exc:

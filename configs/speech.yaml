@@ -2,24 +2,40 @@
 #
 # TTS:
 #   edge  — Microsoft Edge neural voices via edge-tts (needs network).
-#           Default British male: en-GB-RyanNeural (alt: en-GB-ThomasNeural).
+#           Default British male: en-GB-OliverNeural (Ryan/Thomas retired upstream).
+#           Pick a voice:  edge-tts --list-voices | findstr en-GB
+#           Or: python -c "import asyncio,edge_tts; print('\n'.join(
+#               v['ShortName'] for v in asyncio.run(edge_tts.list_voices())
+#               if v.get('Locale')=='en-GB'))"
+#           Tuning: edge_rate / edge_pitch (e.g. -8% / -2Hz) for a calmer butler pace.
 #           Licensing: personal hobby use of Edge online TTS; do not redistribute
 #           voice binaries. Offline? set provider: sapi and install a UK voice pack.
 #   sapi  — local Windows SAPI5 via pyttsx3 (robotic; UK voice pack optional).
 #   stub  — log only (CI / no extras).
+#
+# Spoken UX: HUD TTS speaks a short status/summary line only (see spoken.py).
+# Full reply stays in chat. speak_status_cues: one-liners like "Searching the web."
 tts:
   provider: edge  # edge | sapi | stub
   # Preferred neural voice when provider=edge
-  edge_voice: en-GB-RyanNeural
+  edge_voice: en-GB-OliverNeural
+  # Slightly slower / lower — closer to a calm British assistant than stock pace
+  edge_rate: "-8%"
+  edge_pitch: "-2Hz"
   # Substrings matched against SAPI voice name/id (case-insensitive)
   sapi_voice_prefer:
     - en-GB
     - British
     - United Kingdom
+    - Oliver
     - George
     - Hazel
     - Ryan
-  rate: 175
+  rate: 165  # SAPI words-per-minute style rate
+  # Soft cap for spoken brief lines (chat keeps the full text)
+  max_spoken_chars: 110
+  # Optional chip-status confirmations ("Searching the web.", "Analyzing.", …)
+  speak_status_cues: true
 
 # STT:
 #   auto — SpeechRecognition + sounddevice (preferred) or PyAudio mic if present.

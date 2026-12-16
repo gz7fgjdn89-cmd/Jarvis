@@ -120,6 +120,8 @@ HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip vi
 
 **Screen describe brevity:** “what's on screen?” replies are constrained to ~3–6 short bullets / ~400 characters (VLM prompt + post-truncate). Chip/status/chat show **Analyzing…** (brief TTS if enabled). Jarvis HUD self-narration is filtered when possible.
 
+**Spoken UX (brief Jarvis):** TTS speaks a **short status/summary line only** (≈110 chars). Full reply stays in the HUD chat — Ferdinand reads the rest. Optional chip cues: “Searching the web.”, “Analyzing.”, “Done.” / “Search complete.” See `configs/speech.yaml` (`max_spoken_chars`, `speak_status_cues`) and `jarvis.desktop.spoken`.
+
 ## Run from terminal (optional)
 
 ```powershell
@@ -193,15 +195,27 @@ jarvis route --workflow describe
 
 | Path | Behavior |
 |------|----------|
-| **TTS (default)** | `edge-tts` neural **`en-GB-RyanNeural`** (British male). Needs network. Config: `configs/speech.yaml`. |
+| **TTS (default)** | `edge-tts` neural **`en-GB-OliverNeural`** (British male; Ryan/Thomas retired upstream). Needs network. Config: `configs/speech.yaml`. |
+| Pace | `edge_rate: "-8%"` · `edge_pitch: "-2Hz"` — calmer butler pace than stock. |
+| Spoken content | **Brief line only** (`spoken` from bridge / `brief_spoken_line`). Chat keeps the full reply. |
+| Status cues | Optional: “Searching the web.”, “Analyzing.”, “Outsourcing.” (`speak_status_cues: true`). |
 | TTS fallback | `pyttsx3` → Windows **SAPI5**. Prefer UK voice if installed (see below). |
 | **STT** | Mic via **SpeechRecognition** + **sounddevice** (Google recognize for MVP). Needs network + mic permission. `.[windows]` includes both; Desktop launch runs `python -m jarvis.desktop.deps` to install them if missing after a plain `git pull`. Without extras → clear stub message; type in the box. |
 
-### Cooler British voice
+### Cooler British voice (how to pick)
 
-1. **Default (recommended):** edge-tts `en-GB-RyanNeural` — no Windows voice pack. Alt in config: `en-GB-ThomasNeural`.
-2. **Offline SAPI:** Settings → Time & language → Language & region → add **English (United Kingdom)** → Speech / voice options → install a UK voice. Then set `configs/speech.yaml` `tts.provider: sapi`. Quality is more robotic than edge-tts.
-3. Licensing: edge-tts uses Microsoft Edge online TTS for personal hobby use; do not redistribute voice binaries. SAPI voices ship with Windows / language packs under Microsoft terms.
+1. **Default (recommended):** edge-tts `en-GB-OliverNeural` — current Microsoft en-GB male neural. No Windows voice pack.
+2. **List voices on the host** (catalog changes over time):
+
+```powershell
+edge-tts --list-voices | findstr en-GB
+# or
+python -c "import asyncio,edge_tts; print('\n'.join(v['ShortName'] for v in asyncio.run(edge_tts.list_voices()) if v.get('Locale')=='en-GB'))"
+```
+
+3. Set `configs/speech.yaml` → `tts.edge_voice:` to the ShortName you want. Tune `edge_rate` / `edge_pitch` (e.g. `-10%` / `-4Hz`) if it still feels too bright.
+4. **Offline SAPI:** Settings → Time & language → Language & region → add **English (United Kingdom)** → Speech / voice options → install a UK voice. Then set `tts.provider: sapi`. Quality is more robotic than edge-tts.
+5. Licensing: edge-tts uses Microsoft Edge online TTS for personal hobby use; do not redistribute voice binaries. SAPI voices ship with Windows / language packs under Microsoft terms.
 
 ### Quick TTS check (no HUD)
 

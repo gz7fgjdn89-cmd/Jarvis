@@ -9,6 +9,13 @@ def test_tts_stub_provider_logs_without_engine():
     assert "Hello" in result["message"]
 
 
+def test_edge_voice_defaults_to_oliver_british():
+    speech = SpeechIO({"tts": {"provider": "stub"}})
+    assert speech._edge_voice == "en-GB-OliverNeural"
+    assert speech._edge_rate == "-8%"
+    assert speech._edge_pitch == "-2Hz"
+
+
 def test_stt_stub_forced():
     speech = SpeechIO({"tts": {"provider": "stub"}, "stt": {"provider": "stub"}})
     result = speech.listen_once()

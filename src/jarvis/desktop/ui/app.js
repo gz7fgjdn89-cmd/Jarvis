@@ -28,15 +28,33 @@ let bootInteractive = false;
 let bootAnimDone = false;
 let bootBridgeDone = false;
 let analyzingAnnounced = false;
+let statusCueAnnounced = "";
 let pendingTurnText = null;
 let turnUnlockTimer = null;
 let bootPollTimer = null;
+let speechPrefs = {
+  speak_status_cues: true,
+  max_spoken_chars: 110,
+};
 const CLICK_DEBOUNCE_MS = 280;
 const BOOT_MIN_MS = 1800;
 const BOOT_MAX_MS = 5000;
 let lastSendAt = 0;
 let lastUpdateAt = 0;
 let lastMicAt = 0;
+
+// Chip status → brief spoken confirmations (doer cues; full text stays in chat).
+const STATUS_SPEAK_CUES = {
+  "Searching…": "Searching the web.",
+  "Analyzing…": "Analyzing.",
+  "Talking to Grok…": "Outsourcing.",
+  "Typing…": "Typing.",
+  "Acting…": "Acting.",
+  "Listening…": "Listening.",
+  "Updating…": "Updating.",
+  "Checking updates…": "Checking for updates.",
+  "Confirm action": "Confirm when ready.",
+};
 
 const bootOverlay = document.getElementById("boot-overlay");
 const bootLine = document.getElementById("boot-line");
@@ -189,17 +207,29 @@ function setUpdateDisabled(disabled) {
 window.jarvisOnStatus = function jarvisOnStatus(text) {
   const t = text || "Idle";
   setStatus(t);
-  // Screen describe path: mirror Analyzing… into chat + brief TTS cue.
+  // Screen describe path: mirror Analyzing… into chat (TTS via status cue below).
   if (t === "Analyzing…" && !analyzingAnnounced) {
     analyzingAnnounced = true;
     addMessage("jarvis", "Analyzing…");
-    speakSafe("Analyzing.");
   }
-  if (t === "Idle" || t === "Watching…" || (t && t.indexOf("Watching") === 0)) {
-    // Allow a fresh Analyzing… announcement on the next turn.
-    if (t === "Idle") analyzingAnnounced = false;
+  if (t === "Idle") {
+    analyzingAnnounced = false;
+    statusCueAnnounced = "";
   }
+  maybeSpeakStatusCue(t);
 };
+
+function maybeSpeakStatusCue(status) {
+  if (!speechPrefs.speak_status_cues) return;
+  const t = status || "";
+  let cue = STATUS_SPEAK_CUES[t] || "";
+  if (!cue && t.indexOf("Watching") === 0) cue = "Watching.";
+  if (!cue) return;
+  // One cue per status value per turn — avoid repeat pushes.
+  if (cue === statusCueAnnounced) return;
+  statusCueAnnounced = cue;
+  speakSafe(cue);
+}
 
 function addMessage(role, text) {
   const el = document.createElement("div");
@@ -261,7 +291,13 @@ async function waitApi(timeoutMs = 12000) {
   return api();
 }
 
+function maxSpokenChars() {
+  const n = Number(speechPrefs.max_spoken_chars);
+  return Number.isFinite(n) && n >= 24 ? Math.floor(n) : 110;
+}
+
 function speakLineFromReply(reply) {
+  // Fallback when bridge omits `spoken` — still one short line, never a monologue.
   const lines = String(reply || "")
     .split("\n")
     .map((l) => l.trim())
@@ -273,14 +309,29 @@ function speakLineFromReply(reply) {
         !l.startsWith("Capture:") &&
         !l.startsWith("Note:") &&
         l !== "Analyzing…"
-    );
+    )
+    .map((l) => l.replace(/^[-*•]\s*/, ""));
   if (!lines.length) return "";
-  // Speak a few short bullets, not a monologue.
-  return lines
-    .slice(0, 4)
-    .map((l) => l.replace(/^[-*•]\s*/, ""))
-    .join(". ")
-    .slice(0, 400);
+  let line = lines[0];
+  const cap = maxSpokenChars();
+  if (lines.length >= 3 || String(reply || "").length > cap * 2) {
+    // Long / multi-bullet replies: nudge to read chat instead of narrating.
+    if (line.length > cap) line = "Ready — details in chat.";
+  }
+  const sentence = line.match(/^[\s\S]{12,}?[.!?…](?:\s|$)/);
+  if (sentence) line = sentence[0].trim();
+  if (line.length <= cap) return line;
+  let cut = line.slice(0, cap - 1).replace(/[,;:\-\s]+$/, "");
+  const sp = cut.lastIndexOf(" ");
+  if (sp > 24) cut = cut.slice(0, sp);
+  return cut + "…";
+}
+
+function lineToSpeak(result) {
+  if (!result) return "";
+  const fromBridge = String(result.spoken || "").trim();
+  if (fromBridge) return fromBridge.slice(0, maxSpokenChars() + 8);
+  return speakLineFromReply(result.reply);
 }
 
 async function speakSafe(text) {
@@ -289,10 +340,26 @@ async function speakSafe(text) {
   try {
     // Never fall back to sync speak() — edge-tts / SAPI blocks the WebView2 thread.
     if (typeof bridge.speak_async === "function") {
-      await bridge.speak_async(String(text).slice(0, 400));
+      await bridge.speak_async(String(text).slice(0, maxSpokenChars() + 8));
     }
   } catch (err) {
     /* non-fatal */
+  }
+}
+
+async function loadSpeechPrefs() {
+  try {
+    const bridge = api();
+    if (!bridge || typeof bridge.speech_prefs !== "function") return;
+    const prefs = await bridge.speech_prefs();
+    if (prefs && typeof prefs === "object") {
+      speechPrefs = {
+        speak_status_cues: prefs.speak_status_cues !== false,
+        max_spoken_chars: Number(prefs.max_spoken_chars) || 110,
+      };
+    }
+  } catch (err) {
+    /* keep defaults */
   }
 }
 
@@ -320,7 +387,8 @@ function finishTurn(result) {
     }
     if (result.reply) {
       addMessage("jarvis", result.reply);
-      pendingSpeak = speakLineFromReply(result.reply);
+      // Full reply stays in chat; TTS speaks only a short status/summary line.
+      pendingSpeak = lineToSpeak(result);
       speakSafe(pendingSpeak).finally(() => {
         setStatus((result && result.status) || "Idle");
       });
@@ -376,6 +444,7 @@ async function resolveDesktopConfirm(confirm) {
 
 window.jarvisBridgeReady = function jarvisBridgeReady() {
   bridgeReady = true;
+  loadSpeechPrefs();
   // Kick boot if pywebviewready was missed (common under http_server + VBS).
   bootHud();
   focusComposer();
@@ -765,6 +834,7 @@ async function bootHud() {
   } catch (err) {
     setStatus("Idle");
   }
+  await loadSpeechPrefs();
   addMessage(
     "jarvis",
     "Online. Ask “what's on screen?” for a real capture + local VLM (Vulkan) or clear outsource note.\nTap ↻ to update from GitHub."

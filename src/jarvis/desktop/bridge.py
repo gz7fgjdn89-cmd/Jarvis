@@ -18,6 +18,11 @@ from jarvis.desktop.intent import (
     parse_desktop_intent,
 )
 from jarvis.desktop.speech import SpeechIO
+from jarvis.desktop.spoken import (
+    DEFAULT_MAX_SPOKEN_CHARS,
+    attach_spoken,
+    spoken_status_cue,
+)
 from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
 from jarvis.routing.describe import truncate_screen_describe
@@ -96,6 +101,8 @@ class JarvisBridge:
         self.collapsed = False
         self._cfgs = load_configs()
         self.speech = SpeechIO(self._cfgs.get("speech"))
+        self._spoken_max = self._max_spoken_chars()
+        self._speak_status_cues = self._status_cues_enabled()
         self._updating = False
         self._update_lock = threading.Lock()
         self._actions = ActionQueue()
@@ -135,6 +142,39 @@ class JarvisBridge:
             self._cfgs["safety"] = fresh.get("safety") or {}
         except Exception as exc:
             log.warning("reload safety.yaml failed: %s", exc)
+
+    def _tts_cfg(self) -> dict[str, Any]:
+        speech = self._cfgs.get("speech") or {}
+        return speech.get("tts") or speech
+
+    def _max_spoken_chars(self) -> int:
+        try:
+            return max(24, int(self._tts_cfg().get("max_spoken_chars", DEFAULT_MAX_SPOKEN_CHARS)))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_SPOKEN_CHARS
+
+    def _status_cues_enabled(self) -> bool:
+        return bool(self._tts_cfg().get("speak_status_cues", True))
+
+    def _with_spoken(self, result: dict[str, Any]) -> dict[str, Any]:
+        return attach_spoken(result, max_chars=self._spoken_max)
+
+    def speech_prefs(self) -> dict[str, Any]:
+        """HUD reads TTS brevity / cue flags (async-safe, no COM)."""
+        tts = self._tts_cfg()
+        return {
+            "speak_status_cues": self._speak_status_cues,
+            "max_spoken_chars": self._spoken_max,
+            "edge_voice": str(tts.get("edge_voice", "en-GB-OliverNeural")),
+            "edge_rate": str(tts.get("edge_rate", "-8%")),
+            "edge_pitch": str(tts.get("edge_pitch", "-2Hz")),
+        }
+
+    def spoken_cue_for_status(self, status: str) -> str:
+        """Optional one-line confirmation for a chip status (empty when disabled)."""
+        if not self._speak_status_cues:
+            return ""
+        return spoken_status_cue(status)
 
     def bind_window(self, window: Any) -> None:
         self._window = window
@@ -423,22 +463,24 @@ class JarvisBridge:
         Chip: Thinking… / Searching… / Talking to Grok… / Analyzing… / Confirm action.
         """
         try:
-            return self._run_smoke_turn_inner(user_text)
+            return self._with_spoken(self._run_smoke_turn_inner(user_text))
         except Exception as exc:
             log.exception("run_smoke_turn crashed: %s", exc)
             self.status.set("Idle")
-            return {
-                "ok": False,
-                "reply": f"Jarvis turn failed: {exc}",
-                "status": "Idle",
-                "lane": None,
-                "intent": None,
-                "capture": None,
-                "target_mode": None,
-                "screen_ask": is_screen_ask(user_text or ""),
-                "desktop_action": False,
-                "brain": False,
-            }
+            return self._with_spoken(
+                {
+                    "ok": False,
+                    "reply": f"Jarvis turn failed: {exc}",
+                    "status": "Idle",
+                    "lane": None,
+                    "intent": None,
+                    "capture": None,
+                    "target_mode": None,
+                    "screen_ask": is_screen_ask(user_text or ""),
+                    "desktop_action": False,
+                    "brain": False,
+                }
+            )
 
     def _run_desktop_turn(
         self, intent: DesktopIntent, *, confirmed: bool = False
@@ -515,55 +557,61 @@ class JarvisBridge:
         pending = self._pending_desktop
         if pending is None:
             self.status.set("Idle")
-            return {
-                "ok": False,
-                "reply": "No desktop action waiting for confirmation.",
-                "status": "Idle",
-                "lane": "desktop",
-                "capture": None,
-                "target_mode": None,
-                "screen_ask": False,
-                "needs_confirm": False,
-                "desktop_action": True,
-            }
+            return self._with_spoken(
+                {
+                    "ok": False,
+                    "reply": "No desktop action waiting for confirmation.",
+                    "status": "Idle",
+                    "lane": "desktop",
+                    "capture": None,
+                    "target_mode": None,
+                    "screen_ask": False,
+                    "needs_confirm": False,
+                    "desktop_action": True,
+                }
+            )
         if not confirm:
             self._pending_desktop = None
             self.status.set("Idle")
-            return {
-                "ok": True,
-                "reply": f"Cancelled: {pending.summary()}",
-                "status": "Idle",
-                "lane": "desktop",
-                "capture": None,
-                "target_mode": None,
-                "screen_ask": False,
-                "needs_confirm": False,
-                "desktop_action": True,
-                "cancelled": True,
-            }
+            return self._with_spoken(
+                {
+                    "ok": True,
+                    "reply": f"Cancelled: {pending.summary()}",
+                    "status": "Idle",
+                    "lane": "desktop",
+                    "capture": None,
+                    "target_mode": None,
+                    "screen_ask": False,
+                    "needs_confirm": False,
+                    "desktop_action": True,
+                    "cancelled": True,
+                }
+            )
         # Reload safety so a mid-session dry_run: false edit is honored.
         self._reload_safety_cfg()
         auto = self._desktop_automation()
         if auto.dry_run:
             self.status.set("Confirm action")
-            return {
-                "ok": True,
-                "reply": (
-                    f"Still dry-run — set configs/safety.yaml "
-                    f"desktop.dry_run: false, then confirm again for: "
-                    f"{pending.summary()}"
-                ),
-                "status": self.status.text,
-                "lane": "desktop",
-                "capture": None,
-                "target_mode": None,
-                "screen_ask": False,
-                "desktop_action": True,
-                "needs_confirm": True,
-                "dry_run": True,
-                "action_summary": pending.summary(),
-            }
-        return self._run_desktop_turn(pending, confirmed=True)
+            return self._with_spoken(
+                {
+                    "ok": True,
+                    "reply": (
+                        f"Still dry-run — set configs/safety.yaml "
+                        f"desktop.dry_run: false, then confirm again for: "
+                        f"{pending.summary()}"
+                    ),
+                    "status": self.status.text,
+                    "lane": "desktop",
+                    "capture": None,
+                    "target_mode": None,
+                    "screen_ask": False,
+                    "desktop_action": True,
+                    "needs_confirm": True,
+                    "dry_run": True,
+                    "action_summary": pending.summary(),
+                }
+            )
+        return self._with_spoken(self._run_desktop_turn(pending, confirmed=True))
 
     def confirm_desktop_action_async(self, confirm: bool = False) -> dict[str, Any]:
         do_confirm = bool(confirm)
