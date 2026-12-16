@@ -1,0 +1,318 @@
+"""Main chat loop & intent router — local Qwen2.5-7B, Grok 4.7 for heavy work."""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from jarvis.config import load_yaml, repo_root
+from jarvis.routing.vision_http import http_get_json, http_json
+
+log = logging.getLogger(__name__)
+
+Intent = Literal["simple_chat", "complex_code", "deep_reasoning", "unknown"]
+Lane = Literal["local", "grok", "error"]
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    intent: Intent
+    lane: Lane
+    engine: str
+    model: str
+    text: str
+    ok: bool
+    reason: str
+
+
+def load_models_config(config_dir: Path | None = None) -> dict[str, Any]:
+    root = config_dir or (repo_root() / "config")
+    return load_yaml(root / "models.yaml")
+
+
+def load_permissions_config(config_dir: Path | None = None) -> dict[str, Any]:
+    root = config_dir or (repo_root() / "config")
+    return load_yaml(root / "permissions.yaml")
+
+
+class BrainOrchestrator:
+    """Local-first chat brain per blueprint Phase 1.
+
+    - Simple chat → Ollama (:11434) or LM Studio (:1234/v1) with Qwen2.5-7B Q4_K_M
+    - complex_code / deep_reasoning → Grok 4.7 API (``XAI_API_KEY``)
+    - Local failure → optional Grok fallback when configured
+    """
+
+    def __init__(
+        self,
+        models_cfg: dict[str, Any] | None = None,
+        *,
+        config_dir: Path | None = None,
+    ) -> None:
+        self.cfg = models_cfg if models_cfg is not None else load_models_config(config_dir)
+        self.dispatcher = dict(self.cfg.get("dispatcher") or {})
+        self.grok_cfg = dict(self.cfg.get("grok") or {})
+        self.routing = dict(self.cfg.get("routing") or {})
+        self.force_grok = {
+            str(x) for x in (self.routing.get("force_grok_intents") or [])
+        }
+
+    def classify_intent(self, message: str) -> Intent:
+        text = message.lower().strip()
+        hints = self.routing.get("intent_hints") or {}
+        scores: dict[str, int] = {
+            "complex_code": 0,
+            "deep_reasoning": 0,
+            "simple_chat": 0,
+        }
+        for intent, keywords in hints.items():
+            if intent not in scores:
+                continue
+            for kw in keywords or []:
+                if str(kw).lower() in text:
+                    scores[intent] += 1
+        # Explicit tags win
+        if "complex_code" in text or text.startswith("/code"):
+            return "complex_code"
+        if "deep_reasoning" in text or text.startswith("/reason"):
+            return "deep_reasoning"
+        best = max(scores, key=lambda k: scores[k])
+        if scores[best] == 0:
+            return "simple_chat"
+        if best == "complex_code":
+            return "complex_code"
+        if best == "deep_reasoning":
+            return "deep_reasoning"
+        return "simple_chat"
+
+    def chat(self, message: str, *, force_intent: Intent | None = None) -> ChatTurn:
+        intent = force_intent or self.classify_intent(message)
+        if intent in self.force_grok:
+            return self._chat_grok(message, intent=intent, reason=f"intent={intent}")
+
+        local = self._chat_local(message, intent=intent)
+        if local.ok:
+            return local
+
+        if self.grok_cfg.get("fallback_on_local_failure", True):
+            return self._chat_grok(
+                message,
+                intent=intent,
+                reason=f"local failed: {local.reason}",
+            )
+        return local
+
+    # --- local engines -----------------------------------------------------
+
+    def _preferred_model(self) -> str:
+        return str(self.dispatcher.get("model") or "qwen2.5:7b")
+
+    def _model_aliases(self) -> list[str]:
+        aliases = self.dispatcher.get("model_aliases") or [self._preferred_model()]
+        return [str(a) for a in aliases]
+
+    def _resolve_installed_model(self, available: list[str]) -> str | None:
+        aliases = self._model_aliases()
+        lower_map = {name.lower(): name for name in available}
+        for alias in aliases:
+            key = alias.lower()
+            if key in lower_map:
+                return lower_map[key]
+            # prefix match: qwen2.5:7b ↔ qwen2.5:7b-instruct-q4_K_M
+            for name in available:
+                n = name.lower()
+                if n.startswith(key) or key.startswith(n.split(":")[0] + ":"):
+                    if key.split(":")[0] in n and "7b" in n.replace("-", ""):
+                        return name
+        for name in available:
+            n = name.lower().replace("-", "").replace("_", "")
+            if "qwen2.5" in n.replace(".", "") or "qwen25" in n:
+                if "7b" in n:
+                    return name
+        return None
+
+    def _chat_local(self, message: str, *, intent: Intent) -> ChatTurn:
+        preferred = str(self.dispatcher.get("preferred_engine") or "ollama").lower()
+        engines = ["ollama", "lmstudio"] if preferred == "ollama" else ["lmstudio", "ollama"]
+        errors: list[str] = []
+        for engine in engines:
+            try:
+                if engine == "ollama":
+                    return self._chat_ollama(message, intent=intent)
+                return self._chat_lmstudio(message, intent=intent)
+            except Exception as exc:
+                log.warning("%s chat failed: %s", engine, exc)
+                errors.append(f"{engine}: {exc}")
+        return ChatTurn(
+            intent=intent,
+            lane="error",
+            engine="none",
+            model=self._preferred_model(),
+            text=(
+                "Local inference unavailable. "
+                "Start Ollama (Vulkan) or LM Studio on this PC, then re-run. "
+                + "; ".join(errors)
+            ),
+            ok=False,
+            reason="; ".join(errors) or "no local engine",
+        )
+
+    def _chat_ollama(self, message: str, *, intent: Intent) -> ChatTurn:
+        ollama = dict(self.dispatcher.get("ollama") or {})
+        host = str(ollama.get("host") or "http://127.0.0.1:11434").rstrip("/")
+        timeout = float(self.dispatcher.get("timeout_sec") or 120)
+        tags = http_get_json(f"{host}{ollama.get('tags_path') or '/api/tags'}", timeout=min(timeout, 15))
+        models = []
+        for item in tags.get("models") or []:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("model") or "").strip()
+                if name:
+                    models.append(name)
+        model = self._resolve_installed_model(models) or self._preferred_model()
+        payload = {
+            "model": model,
+            "stream": False,
+            "messages": [{"role": "user", "content": message}],
+            "options": {"num_predict": int(self.dispatcher.get("max_tokens") or 1024)},
+        }
+        data = http_json(
+            f"{host}{ollama.get('chat_path') or '/api/chat'}",
+            payload,
+            timeout=timeout,
+        )
+        msg = data.get("message") or {}
+        text = str(msg.get("content") or "").strip()
+        if not text:
+            raise RuntimeError("Ollama returned empty content")
+        return ChatTurn(
+            intent=intent,
+            lane="local",
+            engine="ollama",
+            model=model,
+            text=text,
+            ok=True,
+            reason="local ollama",
+        )
+
+    def _chat_lmstudio(self, message: str, *, intent: Intent) -> ChatTurn:
+        lm = dict(self.dispatcher.get("lmstudio") or {})
+        host = str(lm.get("host") or "http://127.0.0.1:1234/v1").rstrip("/")
+        timeout = float(self.dispatcher.get("timeout_sec") or 120)
+        listed = http_get_json(f"{host}{lm.get('models_path') or '/models'}", timeout=min(timeout, 15))
+        models: list[str] = []
+        for item in listed.get("data") or []:
+            if isinstance(item, dict):
+                mid = str(item.get("id") or "").strip()
+                if mid:
+                    models.append(mid)
+        model = self._resolve_installed_model(models) or (models[0] if models else self._preferred_model())
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": message}],
+            "max_tokens": int(self.dispatcher.get("max_tokens") or 1024),
+        }
+        data = http_json(
+            f"{host}{lm.get('chat_path') or '/chat/completions'}",
+            payload,
+            timeout=timeout,
+        )
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("LM Studio returned no choices")
+        message_obj = choices[0].get("message") or {}
+        text = str(message_obj.get("content") or "").strip()
+        if not text:
+            raise RuntimeError("LM Studio returned empty content")
+        return ChatTurn(
+            intent=intent,
+            lane="local",
+            engine="lmstudio",
+            model=model,
+            text=text,
+            ok=True,
+            reason="local lmstudio",
+        )
+
+    # --- Grok outsource ----------------------------------------------------
+
+    def _chat_grok(self, message: str, *, intent: Intent, reason: str) -> ChatTurn:
+        model = str(self.grok_cfg.get("model") or "grok-4.7")
+        key = os.environ.get("XAI_API_KEY") or ""
+        if not key:
+            return ChatTurn(
+                intent=intent,
+                lane="grok",
+                engine="grok",
+                model=model,
+                text=(
+                    "Grok 4.7 outsource selected "
+                    f"(intent={intent}, reason={reason}) but XAI_API_KEY is not set. "
+                    "Set the env var on this machine — do not paste keys into chat. "
+                    "Premium Grok chat subscription is not an API key."
+                ),
+                ok=False,
+                reason="missing XAI_API_KEY",
+            )
+        if not self.grok_cfg.get("enabled", True):
+            return ChatTurn(
+                intent=intent,
+                lane="grok",
+                engine="grok",
+                model=model,
+                text="Grok outsource is disabled in config/models.yaml",
+                ok=False,
+                reason="grok disabled",
+            )
+        api_base = str(self.grok_cfg.get("api_base") or "https://api.x.ai/v1").rstrip("/")
+        path = str(self.grok_cfg.get("chat_path") or "/chat/completions")
+        timeout = float(self.grok_cfg.get("timeout_sec") or 120)
+        payload = {
+            "model": model,
+            "max_tokens": int(self.grok_cfg.get("max_tokens") or 2048),
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are Jarvis's heavy consultant (Grok). "
+                        f"User intent classified as {intent}."
+                    ),
+                },
+                {"role": "user", "content": message},
+            ],
+        }
+        try:
+            data = http_json(
+                f"{api_base}{path}",
+                payload,
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=timeout,
+            )
+            choices = data.get("choices") or []
+            if not choices:
+                raise RuntimeError("xAI returned no choices")
+            text = str((choices[0].get("message") or {}).get("content") or "").strip()
+            if not text:
+                raise RuntimeError("xAI returned empty content")
+            return ChatTurn(
+                intent=intent,
+                lane="grok",
+                engine="grok",
+                model=model,
+                text=text,
+                ok=True,
+                reason=reason,
+            )
+        except Exception as exc:
+            log.warning("Grok chat failed: %s", exc)
+            return ChatTurn(
+                intent=intent,
+                lane="error",
+                engine="grok",
+                model=model,
+                text=f"Grok 4.7 call failed: {exc}",
+                ok=False,
+                reason=str(exc),
+            )

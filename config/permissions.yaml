@@ -1,0 +1,39 @@
+# Phase 1 safety boundaries (blueprint permissions.yaml).
+# Live GUI automation belongs in sandbox_vm (Phase 3) — never hijack the host desktop.
+
+workspace:
+  # Relative to repo root unless absolute.
+  allowed_read:
+    - .
+    - config
+    - src
+    - docs
+    - out
+  allowed_write:
+    - out
+    - .audit
+  denied:
+    - .env
+    - "**/*.gguf"
+    - "**/credentials*"
+
+self_evolve:
+  # Phase 5 — stubs enforce these rules early.
+  allowed_branch_prefix: auto-fix/
+  require_health_tests: true
+  health_test_path: tests/test_health.py
+  escalate_architecture_to: grok
+
+sandbox_vm:
+  # Phase 3 — host desktop must stay untouched.
+  hijack_host_desktop: false
+  novnc_url: http://127.0.0.1:6080
+  display: ":99"
+
+rate_limits:
+  max_chat_turns_per_minute: 30
+  max_grok_calls_per_hour: 40
+
+estop:
+  software_enabled: true
+  note: "Physical kill-switch required before any live hardware (Phase 2+)."

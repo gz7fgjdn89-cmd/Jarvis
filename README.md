@@ -51,9 +51,25 @@ jarvis update --check-only
 
 See `docs/desktop.md` and `docs/ollama.md`.
 
+## Phase 1 brain (blueprint)
+
+Local-first chat router: **Qwen2.5-7B** via Ollama (`:11434`) or LM Studio (`:1234/v1`, Vulkan on RX 5700); **Grok 4.7** API for `complex_code` / `deep_reasoning` (needs `XAI_API_KEY` in the environment — never paste keys into chat).
+
+```text
+# On Ferdinand's Windows PC (not a cloud VM):
+powershell -ExecutionPolicy Bypass -File .\scripts\windows\check-local-inference.ps1
+pip install -e ".[dev]"
+python main.py check
+python main.py chat "hello"
+jarvis check
+jarvis brain "hello"
+```
+
+Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/core/orchestrator.py`, tool stubs, `sandbox_vm/` placeholder, `tests/test_health.py`, `main.py`.
+
 ## Layout
 
-See `AGENTS.md` and `docs/architecture.md`. Config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`, `desktop.yaml`). UI: `src/jarvis/desktop/`. Launchers: `scripts/windows/`.
+See `AGENTS.md` and `docs/architecture.md`. Brain config: `config/` (`models.yaml`, `permissions.yaml`). Legacy/HUD config: `configs/` (`routing.yaml`, `capture.yaml`, `speech.yaml`, `safety.yaml`, `desktop.yaml`). UI: `src/jarvis/desktop/` (not the Phase 1 brain). Launchers: `scripts/windows/`.
 
 ## Safety
 
