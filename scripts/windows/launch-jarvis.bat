@@ -41,6 +41,11 @@ if exist "%PYW%" (
 echo [%DATE% %TIME%] using %RUNNER%>> "%LAUNCH_LOG%"
 where git >> "%LAUNCH_LOG%" 2>&1
 
+rem Stale Desktop .lnk diagnosis: prove which checkout + editable install this icon runs.
+echo [%DATE% %TIME%] identity probe>> "%LAUNCH_LOG%"
+"%PY%" -c "import jarvis,sys; from pathlib import Path; print('jarvis', jarvis.__file__); print('exe', sys.executable); print('version', getattr(jarvis,'__version__','?'))" >> "%LAUNCH_LOG%" 2>&1
+git -C "%REPO_ROOT%" rev-parse --short HEAD >> "%LAUNCH_LOG%" 2>&1
+
 rem Ensure sounddevice + SpeechRecognition after a plain git pull (no HUD Update).
 rem Uses console python.exe so pip output lands in the launch log (never pythonw).
 echo [%DATE% %TIME%] ensure speech deps>> "%LAUNCH_LOG%"

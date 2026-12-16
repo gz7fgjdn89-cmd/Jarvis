@@ -474,9 +474,19 @@ def test_status_push_gated_until_boot_ready():
     bridge._eval_js = lambda expr: monkey_calls.append(expr)  # type: ignore[method-assign]
     bridge.status.set("Checking updates…")
     assert not monkey_calls, "status must not push JS before notify_boot_ready"
-    assert bridge.notify_boot_ready().get("ok") is True
+    # settle_sec=0: unit test must not wait for production JS-return settle.
+    assert bridge.notify_boot_ready(settle_sec=0).get("ok") is True
     bridge.status.set("Up to date")
     assert monkey_calls and "jarvisOnStatus" in monkey_calls[0]
+
+
+def test_notify_boot_ready_dedupes():
+    bridge = JarvisBridge(window=None)
+    first = bridge.notify_boot_ready(source="js", settle_sec=0)
+    second = bridge.notify_boot_ready(source="python-failsafe", settle_sec=0)
+    assert first.get("ok") is True
+    assert second.get("deduped") is True
+    assert bridge._ui_ready.is_set()
 
 
 def test_schedule_launch_update_check_dedupes(monkeypatch):
@@ -489,7 +499,7 @@ def test_schedule_launch_update_check_dedupes(monkeypatch):
         bridge, "_push_js", lambda cb, result: calls.append({"cb": cb, "result": result})
     )
     # Launch update waits for boot ready — unlock immediately for the test.
-    bridge.notify_boot_ready()
+    bridge.notify_boot_ready(settle_sec=0)
     bridge.schedule_launch_update_check(delay_sec=0.05)
     bridge.schedule_launch_update_check(delay_sec=0.05)
     # Wait for settle + job; second schedule should dedupe once first starts.

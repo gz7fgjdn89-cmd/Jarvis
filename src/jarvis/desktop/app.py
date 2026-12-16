@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import faulthandler
 import logging
+import subprocess
 import sys
 import threading
 from pathlib import Path
 
+from jarvis import __version__ as jarvis_version
 from jarvis.config import repo_root
 from jarvis.desktop.bridge import FULL_H, FULL_W, JarvisBridge
 
@@ -36,6 +39,51 @@ def _configure_ui_logging() -> Path:
     return log_path
 
 
+def _git_head(root: Path) -> str:
+    """Best-effort short HEAD for stale-install diagnosis (Desktop icon vs repo CLI)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception as exc:
+        log.debug("git rev-parse failed: %s", exc)
+    return "unknown"
+
+
+def _log_boot_identity(log_path: Path) -> None:
+    """
+    Prove which checkout/venv is running.
+
+    Desktop JARVIS.lnk can point at an older clone or pre-pull tree; without this
+    line, jarvis-ui.log looks identical for stale vs current installs.
+    """
+    root = repo_root()
+    try:
+        import jarvis as jarvis_pkg
+
+        jarvis_file = Path(jarvis_pkg.__file__ or "").resolve()
+    except Exception:
+        jarvis_file = Path("unknown")
+    log.info(
+        "HUD boot identity version=%s git=%s repo=%s jarvis=%s python=%s "
+        "exe=%s platform=%s log=%s",
+        jarvis_version,
+        _git_head(root),
+        root,
+        jarvis_file,
+        sys.version.split()[0],
+        sys.executable,
+        sys.platform,
+        log_path,
+    )
+
+
 def run_desktop() -> int:
     """
     Launch always-on-top JARVIS HUD.
@@ -44,7 +92,14 @@ def run_desktop() -> int:
     capture/routing stubs. Chosen so Ferdinand’s Windows box stays on one
     Python venv without a separate Node/Electron toolchain.
     """
+    # Native crash breadcrumbs even when pythonw swallows stderr (Desktop .vbs).
+    try:
+        faulthandler.enable(all_threads=True)
+    except Exception:
+        pass
+
     log_path = _configure_ui_logging()
+    _log_boot_identity(log_path)
     try:
         import webview
     except ImportError:
@@ -91,8 +146,27 @@ def run_desktop() -> int:
         return 1
     bridge.bind_window(window)
 
+    exit_reason = {"value": "webview.start returned (no close event)"}
+
+    def _on_closing() -> None:
+        exit_reason["value"] = "window closing event"
+        log.info("HUD window closing (pywebview events.closing)")
+
+    def _on_closed() -> None:
+        exit_reason["value"] = "window closed event"
+        log.info("HUD window closed (pywebview events.closed)")
+
+    try:
+        window.events.closing += _on_closing
+    except Exception as exc:
+        log.debug("events.closing hook: %s", exc)
+    try:
+        window.events.closed += _on_closed
+    except Exception as exc:
+        log.debug("events.closed hook: %s", exc)
+
     def _activate_window() -> None:
-        """Show/restore only — never evaluate_js from Timer threads (WebView2 COM crash)."""
+        """Show/restore once from the GUI ready callback — never from Timer threads."""
         try:
             window.show()
         except Exception as exc:
@@ -105,29 +179,24 @@ def run_desktop() -> int:
             log.debug("window.restore: %s", exc)
 
     def _force_interactive() -> None:
-        """Python-side failsafe if the boot overlay JS timer never fires."""
+        """
+        Python-side failsafe if the boot overlay JS timer never fires.
+
+        Intentionally does NOT call evaluate_js — Timer-thread / mid-boot COM
+        against WebView2 caused silent native exits. JS has BOOT_MAX_MS; we only
+        unlock the Python gate so launch-update cannot hang forever.
+        """
         try:
-            # Serialized eval queue — never a raw Timer-thread evaluate_js.
-            bridge._eval_js(
-                "try {"
-                "  window.jarvisForceInteractive && window.jarvisForceInteractive();"
-                "} catch (e) {}"
-            )
-            # Unlock even if JS never responds (launch update must not hang forever).
-            bridge.notify_boot_ready()
+            log.info("HUD force-interactive failsafe (no evaluate_js)")
+            bridge.notify_boot_ready(source="python-failsafe")
         except Exception as exc:
             log.debug("force interactive: %s", exc)
 
     def _on_ready() -> None:
-        """First paint + retries — Desktop .vbs launch often needs a second focus."""
+        """First paint — single show/restore; JS owns focus + boot unlock."""
         try:
+            log.info("HUD webview ready (first paint)")
             _activate_window()
-            # Staggered show/restore only (no evaluate_js). JS owns focus + boot unlock.
-            for delay_ms in (200, 600, 1200):
-                try:
-                    threading.Timer(delay_ms / 1000.0, _activate_window).start()
-                except Exception as exc:
-                    log.debug("focus retry schedule: %s", exc)
             # Absolute unlock if JS BOOT_MAX_MS / bridge poll stalled (hidden .vbs).
             try:
                 threading.Timer(5.5, _force_interactive).start()
@@ -168,7 +237,10 @@ def run_desktop() -> int:
         return 1
     # Normal return = window closed (user or native tear-down). Leave a breadcrumb
     # so silent WebView2 exits are visible in jarvis-ui.log.
-    log.info("JARVIS HUD window closed (webview.start returned)")
+    log.info(
+        "JARVIS HUD window closed (webview.start returned); reason=%s",
+        exit_reason["value"],
+    )
     return 0
 
 
