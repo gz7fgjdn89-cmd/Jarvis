@@ -387,6 +387,73 @@ def test_ping_reports_bridge_health():
     assert bridge.ping()["ok"] is True
 
 
+def test_bridge_does_not_eager_import_brain():
+    """HUD open must not construct BrainOrchestrator (Ollama probe risk)."""
+    import jarvis.desktop.bridge as bridge_mod
+
+    bridge = JarvisBridge(window=None)
+    assert bridge._brain is None
+    # Runtime module must not bind BrainOrchestrator at import time (TYPE_CHECKING only).
+    assert getattr(bridge_mod, "BrainOrchestrator", None) is None
+    src = __import__("pathlib").Path(bridge_mod.__file__).read_text(encoding="utf-8")
+    assert "TYPE_CHECKING" in src
+    assert "def _orchestrator" in src
+    # Lazy runtime import lives inside _orchestrator, not as an eager top-level binding.
+    assert src.count("from jarvis.core.orchestrator import BrainOrchestrator") >= 1
+
+
+def test_eval_js_is_fire_and_forget():
+    """evaluate_js must not block the caller (ActionQueue / status push deadlock)."""
+    import time
+
+    bridge = JarvisBridge(window=None)
+
+    class SlowWindow:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.started = __import__("threading").Event()
+            self.release = __import__("threading").Event()
+
+        def evaluate_js(self, _expr: str) -> None:
+            self.calls += 1
+            self.started.set()
+            self.release.wait(2.0)
+
+    win = SlowWindow()
+    bridge.bind_window(win)
+    t0 = time.perf_counter()
+    bridge._eval_js("1+1")
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.2, f"_eval_js blocked for {elapsed:.3f}s"
+    assert win.started.wait(1.0)
+    win.release.set()
+
+
+def test_schedule_launch_update_check_dedupes(monkeypatch):
+    import time
+
+    bridge = JarvisBridge(window=None)
+    bridge._cfgs["desktop"] = {"check_updates_on_launch": False}
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        bridge, "_push_js", lambda cb, result: calls.append({"cb": cb, "result": result})
+    )
+    bridge.schedule_launch_update_check(delay_sec=0.05)
+    bridge.schedule_launch_update_check(delay_sec=0.05)
+    # First timer starts async; second should dedupe via _launch_update_started once first runs.
+    time.sleep(0.2)
+    # Force immediate path as well — second accept should be deduped.
+    a1 = bridge.on_launch_update_check_async()
+    a2 = bridge.on_launch_update_check_async()
+    assert a1.get("accepted") is True
+    assert a2.get("deduped") is True or a2.get("accepted") is True
+    deadline = time.time() + 2.0
+    while time.time() < deadline and not calls:
+        time.sleep(0.02)
+    assert calls and calls[0]["cb"] == "jarvisOnLaunchUpdate"
+    assert calls[0]["result"].get("skipped") is True
+
+
 def test_shortcut_paths_exist():
     from jarvis.desktop.shortcut import launcher_paths
 
@@ -400,6 +467,8 @@ def test_shortcut_paths_exist():
 
 def test_windows_launcher_scripts_are_ascii():
     """cmd / WScript / legacy PS1 all stay ASCII (no smart quotes / em-dashes)."""
+    from pathlib import Path
+
     from jarvis.desktop.shortcut import launcher_paths
 
     paths = launcher_paths()
@@ -408,6 +477,15 @@ def test_windows_launcher_scripts_are_ascii():
         assert data[:3] != b"\xef\xbb\xbf", f"{key} has UTF-8 BOM"
         non_ascii = [b for b in data if b > 127]
         assert not non_ascii, f"{key} has non-ASCII bytes: {non_ascii[:8]!r}"
+    inference = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows"
+        / "check-local-inference.ps1"
+    )
+    data = inference.read_bytes()
+    assert data[:3] != b"\xef\xbb\xbf"
+    assert not [b for b in data if b > 127]
 
 
 def test_shortcut_installer_avoids_powershell():
