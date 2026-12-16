@@ -1,0 +1,20 @@
+# Optional local SearXNG for Jarvis Phase 2 web search (0 cloud search credits).
+# Day one works without this — DuckDuckGo HTML fallback is the default when
+# http://127.0.0.1:8080 is unreachable.
+#
+# Windows (Docker Desktop + WSL2):
+#   cd deploy\searxng
+#   docker compose up -d
+#   # then: jarvis search "AMD RX 5700 Vulkan"
+#
+# Stop: docker compose down
+
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: jarvis-searxng
+    ports:
+      - "8080:8080"
+    environment:
+      - SEARXNG_BASE_URL=http://127.0.0.1:8080/
+    restart: unless-stopped

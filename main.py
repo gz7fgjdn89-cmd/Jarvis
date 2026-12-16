@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Blueprint entry point — Phase 1 core brain CLI."""
+"""Blueprint entry point — Phase 1–2 brain + live web search CLI."""
 
 from __future__ import annotations
 
@@ -42,6 +42,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     "model": turn.model,
                     "reason": turn.reason,
                     "text": turn.text,
+                    "search_provider": turn.search_provider,
+                    "search_hits": turn.search_hits,
                 },
                 indent=2,
             )
@@ -49,15 +51,42 @@ def cmd_chat(args: argparse.Namespace) -> int:
     else:
         print(f"intent={turn.intent} lane={turn.lane} engine={turn.engine} model={turn.model}")
         print(f"reason={turn.reason}")
+        if turn.search_provider:
+            print(f"search_provider={turn.search_provider} hits={len(turn.search_hits)}")
         print(turn.text)
     return 0 if turn.ok else 1
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    """Raw web search (no LLM) — SearXNG or DuckDuckGo fallback."""
+    from jarvis.tools.web_search import WebSearchTool
+
+    tool = WebSearchTool()
+    result = tool.search(args.query, max_results=args.max_results)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": result.ok,
+                    "query": result.query,
+                    "provider": result.provider,
+                    "hits": result.hits,
+                    "summary": result.summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"ok={result.ok} provider={result.provider or 'none'} query={result.query!r}")
+        print(result.summary)
+    return 0 if result.ok else 1
 
 
 def cmd_repl(_: argparse.Namespace) -> int:
     from jarvis.core.orchestrator import BrainOrchestrator
 
     orch = BrainOrchestrator()
-    print("Jarvis Phase 1 brain (Ctrl+C to exit). Simple chat stays local.")
+    print("Jarvis Phase 2 brain (Ctrl+C to exit). Try: search for …")
     while True:
         try:
             line = input("you> ").strip()
@@ -75,7 +104,7 @@ def cmd_repl(_: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="main.py",
-        description="Jarvis Phase 1 — local Qwen2.5-7B brain + Grok 4.7 router",
+        description="Jarvis Phase 1–2 — local brain + web search + Grok 4.7 router",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -87,12 +116,18 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("message", help="User message")
     ch.add_argument(
         "--intent",
-        choices=["simple_chat", "complex_code", "deep_reasoning"],
+        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search"],
         default=None,
         help="Force intent classification",
     )
     ch.add_argument("--json", action="store_true")
     ch.set_defaults(func=cmd_chat)
+
+    s = sub.add_parser("search", help="Live web search (SearXNG / DuckDuckGo; no LLM)")
+    s.add_argument("query", help="Search query")
+    s.add_argument("--max-results", type=int, default=None)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_search)
 
     r = sub.add_parser("repl", help="Interactive local-first chat loop")
     r.set_defaults(func=cmd_repl)

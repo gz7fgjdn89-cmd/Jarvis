@@ -2,14 +2,15 @@
 
 ## Goal
 
-Blueprint rebuild (source of truth: local-first VRAM relay). **Phase 1 brain** is `BrainOrchestrator` + `config/models.yaml`:
+Blueprint rebuild (source of truth: local-first VRAM relay). **Phase 1–2 brain** is `BrainOrchestrator` + `config/models.yaml`:
 
 1. **Local dispatcher** — Ollama (`:11434`) or LM Studio (`:1234/v1`) with **Qwen2.5-7B** Q4_K_M on **Windows + Ryzen 7 3700X + 16 GB DDR4 + AMD RX 5700 (~8 GB VRAM)** via **Vulkan**. Not CUDA/NIM.
-2. **Grok 4.7 API outsource** — `complex_code` / `deep_reasoning` (and local failure fallback) via `XAI_API_KEY`.
+2. **Live web search** — SearXNG (optional Docker `:8080`) + DuckDuckGo HTML fallback; synthesizes with local dispatcher (`jarvis.tools.web_search`).
+3. **Grok 4.7 API outsource** — `complex_code` / `deep_reasoning` (and local failure fallback) via `XAI_API_KEY`.
 
-Legacy HUD / screen-capture / desktop-hijack paths under `src/jarvis/desktop` and `configs/` remain in-tree but are **not** the Phase 1 brain. GUI automation moves to `sandbox_vm` (Phase 3).
+Legacy HUD / screen-capture / desktop-hijack paths under `src/jarvis/desktop` and `configs/` remain in-tree but are **not** the Phase 1–2 brain. GUI automation moves to `sandbox_vm` (Phase 3).
 
-Later: sandboxed VM desktop, VRAM specialists, self-evolve; hobby desk arm skills — **never** raw joint-angle streaming from a model.
+Later: HUD↔brain wiring, sandboxed VM desktop, VRAM specialists, self-evolve; hobby desk arm skills — **never** raw joint-angle streaming from a model.
 
 ## How to run
 
@@ -17,8 +18,12 @@ Later: sandboxed VM desktop, VRAM specialists, self-evolve; hobby desk arm skill
 pip install -e ".[dev]"
 python main.py check          # Ollama :11434 + LM Studio :1234/v1 (run on Windows host)
 python main.py chat "hello"   # Phase 1 brain
+python main.py search "AMD RX 5700 Vulkan"
 jarvis check
 jarvis brain "hello"
+jarvis search "AMD RX 5700 Vulkan"
+jarvis brain "search for latest AMD Vulkan drivers"
+# Optional SearXNG: cd deploy/searxng && docker compose up -d
 # Windows host only:
 # powershell -ExecutionPolicy Bypass -File .\scripts\windows\check-local-inference.ps1
 jarvis smoke          # dry stub path — no GPU/API keys
@@ -39,7 +44,8 @@ pytest
 
 | Lane | Module | Default |
 |------|--------|---------|
-| Phase 1 brain | `jarvis.core.orchestrator.BrainOrchestrator` | local Qwen2.5-7B; Grok 4.7 for complex_code/deep_reasoning (`config/models.yaml`) |
+| Phase 1–2 brain | `jarvis.core.orchestrator.BrainOrchestrator` | local Qwen2.5-7B; web_search via SearXNG/DDG; Grok 4.7 for complex_code/deep_reasoning (`config/models.yaml`) |
+| Web search | `jarvis.tools.web_search.WebSearchTool` | SearXNG `:8080` optional; DuckDuckGo HTML fallback |
 | Local (legacy VLM) | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` |
 | Grok (legacy vision) | `jarvis.routing.grok` | stub; real vision needs `XAI_API_KEY` (premium chat ≠ API) |
 | Specialist | `jarvis.specialists.*` / `jarvis.tools.*` | stubs until Phase 4 |

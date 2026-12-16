@@ -1,4 +1,4 @@
-# Phase 1 — local-first brain + Grok 4.7 outsource (blueprint source of truth).
+# Phase 1–2 — local-first brain + Grok 4.7 outsource + live web search.
 # Host: Windows + AMD RX 5700 (~8 GB VRAM) — Ollama or LM Studio with Vulkan.
 
 dispatcher:
@@ -65,6 +65,34 @@ routing:
       - summarize
       - what is
       - explain briefly
+    web_search:
+      - search for
+      - search the web
+      - web search
+      - look up
+      - google
+      - find online
+      - latest news
+      - what's the latest
+      - news about
+      - current events
+
+# Phase 2 — local SearXNG (optional Docker) + DuckDuckGo HTML fallback (day one).
+web_search:
+  enabled: true
+  max_results: 5
+  timeout_sec: 15
+  # auto = try SearXNG first, then DuckDuckGo (works without Docker).
+  preferred_provider: auto  # auto | searxng | duckduckgo
+  searxng:
+    enabled: true
+    host: http://127.0.0.1:8080
+    path: /search
+    language: en
+  duckduckgo:
+    enabled: true
+    html_url: https://html.duckduckgo.com/html/
+    lite_url: https://lite.duckduckgo.com/lite/
 
 specialists:
   # Phase 4 — stubs only in Phase 1.

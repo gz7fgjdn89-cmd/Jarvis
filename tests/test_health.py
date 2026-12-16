@@ -35,6 +35,7 @@ def test_models_yaml_routing_rules():
     ollama = cfg["dispatcher"]["ollama"]["host"]
     assert "11434" in ollama
     assert "1234" in cfg["dispatcher"]["lmstudio"]["host"]
+    assert cfg["web_search"]["preferred_provider"] == "auto"
 
 
 def test_permissions_yaml_no_host_hijack():
@@ -48,6 +49,7 @@ def test_intent_classification_simple_vs_heavy():
     assert orch.classify_intent("hello there") == "simple_chat"
     assert orch.classify_intent("please refactor the multi-file architecture") == "complex_code"
     assert orch.classify_intent("prove the tradeoffs with deep analysis") == "deep_reasoning"
+    assert orch.classify_intent("search for AMD Vulkan drivers") == "web_search"
 
 
 def test_force_complex_code_routes_to_grok_without_key(monkeypatch):
@@ -90,11 +92,20 @@ def test_local_success_short_circuits_grok(monkeypatch):
 
 
 def test_stubs_are_honest():
-    assert WebSearchTool().search("news").ok is False
+    # Phase 2: web_search is live (may hit network); empty query stays not-ok offline.
+    assert WebSearchTool().search("").ok is False
     assert VmController().screenshot().ok is False
     assert Model3DWorker().generate("a cube").ok is False
     assert VramManager().unload().ok is True
     assert SelfEvolve().propose_fix("boom").ok is False
+
+
+def test_web_search_config_present():
+    cfg = load_models_config()
+    assert cfg["web_search"]["enabled"] is True
+    assert "searxng" in cfg["web_search"]
+    assert "duckduckgo" in cfg["web_search"]
+    assert "web_search" in cfg["routing"]["intent_hints"]
 
 
 def test_system_check_runs_without_crash():

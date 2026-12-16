@@ -206,19 +206,48 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_brain(args: argparse.Namespace) -> int:
-    """Blueprint Phase 1 chat through BrainOrchestrator (local Qwen / Grok 4.7)."""
+    """Blueprint Phase 1–2 chat through BrainOrchestrator (local Qwen / web / Grok)."""
     from jarvis.core.orchestrator import BrainOrchestrator
 
     orch = BrainOrchestrator()
     turn = orch.chat(args.message, force_intent=args.intent)
     print(f"intent={turn.intent} lane={turn.lane} engine={turn.engine} model={turn.model}")
     print(f"reason={turn.reason}")
+    if turn.search_provider:
+        print(f"search_provider={turn.search_provider} hits={len(turn.search_hits)}")
     print(turn.text)
     return 0 if turn.ok else 1
 
 
+def cmd_search(args: argparse.Namespace) -> int:
+    """Phase 2 live web search — SearXNG local or DuckDuckGo HTML fallback."""
+    import json
+
+    from jarvis.tools.web_search import WebSearchTool
+
+    tool = WebSearchTool()
+    result = tool.search(args.query, max_results=args.max_results)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "ok": result.ok,
+                    "query": result.query,
+                    "provider": result.provider,
+                    "hits": result.hits,
+                    "summary": result.summary,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(f"ok={result.ok} provider={result.provider or 'none'} query={result.query!r}")
+        print(result.summary)
+    return 0 if result.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
+    p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1–2 CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("smoke", help="Run dry stub path (no GPU/API keys)")
@@ -233,16 +262,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser(
         "brain",
-        help="Phase 1 brain: local Qwen2.5-7B chat; complex_code/deep_reasoning → Grok 4.7",
+        help="Phase 1–2 brain: local Qwen2.5-7B; web_search; complex_code/deep_reasoning → Grok 4.7",
     )
     br.add_argument("message", help="User message")
     br.add_argument(
         "--intent",
-        choices=["simple_chat", "complex_code", "deep_reasoning"],
+        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search"],
         default=None,
         help="Force intent (otherwise heuristic from config/models.yaml)",
     )
     br.set_defaults(func=cmd_brain)
+
+    se = sub.add_parser(
+        "search",
+        help="Phase 2 live web search (SearXNG optional; DuckDuckGo fallback; no LLM)",
+    )
+    se.add_argument("query", help="Search query")
+    se.add_argument("--max-results", type=int, default=None)
+    se.add_argument("--json", action="store_true", help="Machine-readable output")
+    se.set_defaults(func=cmd_search)
 
     c = sub.add_parser("capture", help="Capture one frame via configured provider")
     c.set_defaults(func=cmd_capture)
