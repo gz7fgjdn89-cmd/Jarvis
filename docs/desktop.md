@@ -97,7 +97,7 @@ pip install -e ".[windows]"
 
 Or: `jarvis update` / `jarvis update --check-only` from an activated venv.
 
-HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip via `python.exe` (never `pythonw`), then restarts through the same VBS/BAT launcher.
+HUD Update resolves `git.exe` even when Desktop VBS has a bare PATH, runs pip via `python.exe` (never `pythonw`), then **exits the old HUD first** and relaunches via the same VBS/BAT launcher only after the old PID is gone (avoids a frozen zombie window under a second WebView2).
 
 ## HUD clicks dead / crash after Desktop launch (hardened)
 
