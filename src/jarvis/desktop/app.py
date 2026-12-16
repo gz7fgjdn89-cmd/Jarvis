@@ -91,8 +91,8 @@ def run_desktop() -> int:
         return 1
     bridge.bind_window(window)
 
-    def _activate_and_focus() -> None:
-        """Activate + focus (hidden VBS parent often skips first activation)."""
+    def _activate_window() -> None:
+        """Show/restore only — never evaluate_js from Timer threads (WebView2 COM crash)."""
         try:
             window.show()
         except Exception as exc:
@@ -103,47 +103,44 @@ def run_desktop() -> int:
                 restore()
         except Exception as exc:
             log.debug("window.restore: %s", exc)
-        try:
-            window.evaluate_js(
-                "try {"
-                "  window.jarvisBridgeReady && window.jarvisBridgeReady();"
-                "  document.body && document.body.focus();"
-                "  var i=document.getElementById('input'); if(i) i.focus();"
-                "} catch (e) {}"
-            )
-        except Exception as exc:
-            log.debug("focus evaluate_js: %s", exc)
 
     def _force_interactive() -> None:
         """Python-side failsafe if the boot overlay JS timer never fires."""
         try:
-            window.evaluate_js(
+            # Serialized eval queue — never a raw Timer-thread evaluate_js.
+            bridge._eval_js(
                 "try {"
                 "  window.jarvisForceInteractive && window.jarvisForceInteractive();"
                 "} catch (e) {}"
             )
+            # Unlock even if JS never responds (launch update must not hang forever).
+            bridge.notify_boot_ready()
         except Exception as exc:
             log.debug("force interactive: %s", exc)
 
     def _on_ready() -> None:
         """First paint + retries — Desktop .vbs launch often needs a second focus."""
-        _activate_and_focus()
-        # Staggered retries: WebView2 + hidden parent race focus away on open.
-        for delay_ms in (200, 600, 1200):
+        try:
+            _activate_window()
+            # Staggered show/restore only (no evaluate_js). JS owns focus + boot unlock.
+            for delay_ms in (200, 600, 1200):
+                try:
+                    threading.Timer(delay_ms / 1000.0, _activate_window).start()
+                except Exception as exc:
+                    log.debug("focus retry schedule: %s", exc)
+            # Absolute unlock if JS BOOT_MAX_MS / bridge poll stalled (hidden .vbs).
             try:
-                threading.Timer(delay_ms / 1000.0, _activate_and_focus).start()
+                threading.Timer(5.5, _force_interactive).start()
             except Exception as exc:
-                log.debug("focus retry schedule: %s", exc)
-        # Absolute unlock if JS BOOT_MAX_MS / bridge poll stalled (hidden .vbs).
-        try:
-            threading.Timer(5.5, _force_interactive).start()
-        except Exception as exc:
-            log.debug("force-interactive schedule: %s", exc)
-        # git fetch on launch must not ride a js_api await during boot (WebView2 freeze).
-        try:
-            bridge.schedule_launch_update_check(delay_sec=2.0)
-        except Exception as exc:
-            log.debug("launch update schedule: %s", exc)
+                log.debug("force-interactive schedule: %s", exc)
+            # Launch git fetch waits for notify_boot_ready (+ settle) — not a fixed
+            # 2s-from-paint timer (that raced mid-boot and killed WebView2 silently).
+            try:
+                bridge.schedule_launch_update_check()
+            except Exception as exc:
+                log.debug("launch update schedule: %s", exc)
+        except Exception:
+            log.exception("HUD _on_ready failed (window kept open)")
 
     log.info("Starting JARVIS HUD (always on top); log=%s", log_path)
     # Private HTTP server: file:// + WebView2 is flaky for js_api when the
@@ -159,11 +156,19 @@ def run_desktop() -> int:
         webview.start(_on_ready, **start_kwargs)
     except TypeError:
         # Older pywebview may not accept private_mode / gui.
-        webview.start(_on_ready, http_server=True, debug=False)
+        try:
+            webview.start(_on_ready, http_server=True, debug=False)
+        except Exception as exc:
+            log.exception("HUD crashed: %s", exc)
+            print(f"JARVIS HUD crashed: {exc}\nSee {log_path}", file=sys.stderr)
+            return 1
     except Exception as exc:
         log.exception("HUD crashed: %s", exc)
         print(f"JARVIS HUD crashed: {exc}\nSee {log_path}", file=sys.stderr)
         return 1
+    # Normal return = window closed (user or native tear-down). Leave a breadcrumb
+    # so silent WebView2 exits are visible in jarvis-ui.log.
+    log.info("JARVIS HUD window closed (webview.start returned)")
     return 0
 
 

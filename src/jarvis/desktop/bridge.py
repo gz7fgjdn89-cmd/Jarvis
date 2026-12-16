@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
 import threading
+import time
 from typing import TYPE_CHECKING, Any
 
 from jarvis.capture.screen import build_capture_provider, target_from_config
@@ -28,6 +30,11 @@ log = logging.getLogger(__name__)
 
 CHIP_W, CHIP_H = 220, 44
 FULL_W, FULL_H = 380, 560
+
+# After boot overlay dismisses, wait this long before git fetch so WebView2
+# is past focus/ping churn (PR #19's fixed 2.0s-from-paint was still mid-boot).
+_LAUNCH_UPDATE_SETTLE_SEC = 1.25
+_LAUNCH_UPDATE_READY_TIMEOUT_SEC = 20.0
 
 # Host-desktop search (type into Chrome) is legacy; HUD prefers Phase 2 web_search.
 _HOST_DESKTOP_ACTIONS = frozenset({"focus_window", "type_text", "click"})
@@ -88,6 +95,16 @@ class JarvisBridge:
         # Lazy: do not construct BrainOrchestrator (or import Ollama helpers) at HUD open.
         self._brain = brain
         self._launch_update_started = False
+        # Gate JS pushes until the boot overlay dismisses — concurrent evaluate_js
+        # during early WebView2 boot can native-crash Edge and tear the window down.
+        self._ui_ready = threading.Event()
+        self._js_eval_q: queue.Queue[str | None] = queue.Queue()
+        self._js_eval_worker = threading.Thread(
+            target=self._js_eval_loop,
+            daemon=True,
+            name="jarvis-js-eval",
+        )
+        self._js_eval_worker.start()
         self.status.on_change(self._push_status)
         self.status.set("Idle")
 
@@ -120,10 +137,21 @@ class JarvisBridge:
     def _push_status(self, text: str) -> None:
         if self.window is None:
             return
+        # Drop status→JS until boot overlay unlocks. Early concurrent evaluate_js
+        # races WebView2 COM (silent native exit ~2–3s after open; no Python traceback).
+        if not self._ui_ready.is_set():
+            return
         payload = json.dumps(text)
         # Never call evaluate_js on the ActionQueue / js_api thread: WebView2 can
         # deadlock when JS is mid-await on a bridge method (HUD opens then freezes).
         self._eval_js(f"window.jarvisOnStatus && window.jarvisOnStatus({payload})")
+
+    def notify_boot_ready(self) -> dict[str, Any]:
+        """JS calls this when the boot overlay dismisses — unlocks JS pushes + launch update."""
+        if not self._ui_ready.is_set():
+            self._ui_ready.set()
+            log.info("HUD boot ready — JS eval / launch update unlocked")
+        return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
     def get_status(self) -> str:
         return self.status.text
@@ -308,19 +336,28 @@ class JarvisBridge:
         """Cheap bridge health check for the HUD (proves js_api is live)."""
         return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
-    def _eval_js(self, expression: str) -> None:
-        """Fire-and-forget JS so workers never block inside evaluate_js."""
-        if self.window is None:
-            return
-        window = self.window
-
-        def _run() -> None:
+    def _js_eval_loop(self) -> None:
+        """Single worker: serialize evaluate_js (unbounded threads → WebView2 COM crash)."""
+        while True:
+            expression = self._js_eval_q.get()
+            if expression is None:
+                return
+            window = self.window
+            if window is None:
+                continue
             try:
                 window.evaluate_js(expression)
             except Exception as exc:
                 log.debug("evaluate_js failed: %s", exc)
 
-        threading.Thread(target=_run, daemon=True, name="jarvis-eval-js").start()
+    def _eval_js(self, expression: str) -> None:
+        """Enqueue JS without blocking ActionQueue / js_api (serialized on one worker)."""
+        if self.window is None:
+            return
+        try:
+            self._js_eval_q.put_nowait(expression)
+        except Exception as exc:
+            log.debug("js eval enqueue failed: %s", exc)
 
     def run_smoke_turn(self, user_text: str = "") -> dict[str, Any]:
         """
@@ -716,8 +753,14 @@ class JarvisBridge:
 
         def job() -> dict[str, Any]:
             try:
+                # Quiet status during launch check: chip text is enough via final push.
                 return self.on_launch_update_check()
             except Exception as exc:
+                log.warning("launch update check failed: %s", exc)
+                try:
+                    self.status.set("Idle")
+                except Exception:
+                    pass
                 return {
                     "ok": False,
                     "skipped": False,
@@ -725,27 +768,49 @@ class JarvisBridge:
                     "status": "Idle",
                 }
 
-        self._actions.submit(
-            "update-check",
-            job,
-            on_done=lambda result: self._push_js("jarvisOnLaunchUpdate", result),
-            coalesce_key="update-check",
-        )
+        try:
+            self._actions.submit(
+                "update-check",
+                job,
+                on_done=lambda result: self._push_js("jarvisOnLaunchUpdate", result),
+                coalesce_key="update-check",
+            )
+        except Exception as exc:
+            log.warning("launch update submit failed: %s", exc)
+            self._launch_update_started = False
+            return {"ok": False, "accepted": False, "message": str(exc), "status": self.status.text}
         return {"ok": True, "accepted": True, "status": self.status.text}
 
-    def schedule_launch_update_check(self, delay_sec: float = 2.0) -> None:
-        """Start launch update from Python after paint — never from a blocking js_api await."""
+    def schedule_launch_update_check(self, delay_sec: float | None = None) -> None:
+        """Start launch update after boot ready + settle — never mid-boot / never on js_api."""
+
+        settle = (
+            _LAUNCH_UPDATE_SETTLE_SEC
+            if delay_sec is None
+            else max(0.0, float(delay_sec))
+        )
 
         def _start() -> None:
             try:
+                ready = self._ui_ready.wait(timeout=_LAUNCH_UPDATE_READY_TIMEOUT_SEC)
+                if not ready:
+                    log.info(
+                        "launch update: boot ready timed out after %.0fs — continuing anyway",
+                        _LAUNCH_UPDATE_READY_TIMEOUT_SEC,
+                    )
+                    self._ui_ready.set()
+                if settle:
+                    time.sleep(settle)
                 self.on_launch_update_check_async()
             except Exception as exc:
-                log.debug("schedule_launch_update_check: %s", exc)
+                log.warning("schedule_launch_update_check: %s", exc)
 
         try:
-            threading.Timer(max(0.0, float(delay_sec)), _start).start()
+            threading.Thread(
+                target=_start, daemon=True, name="jarvis-launch-update"
+            ).start()
         except Exception as exc:
-            log.debug("schedule_launch_update_check timer: %s", exc)
+            log.debug("schedule_launch_update_check thread: %s", exc)
 
     def check_for_updates_async(self) -> dict[str, Any]:
         if self.is_updating():
