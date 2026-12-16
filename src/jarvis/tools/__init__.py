@@ -1,4 +1,4 @@
-"""Specialist / MCP tools (Phase 2 web search live; Phase 3–4 stubs)."""
+"""Specialist / MCP tools (Phase 2 web search + Phase 3 sandbox VM; Phase 4 stubs)."""
 
 from jarvis.tools.model_3d_worker import Model3DWorker
 from jarvis.tools.vm_controller import VmController

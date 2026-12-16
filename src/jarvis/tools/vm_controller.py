@@ -1,14 +1,81 @@
-"""Sandbox VM screen/mouse controller stub — Phase 3."""
+"""Sandbox VM screen/mouse controller — Phase 3.
+
+Talks to the Docker + Xvfb desktop in ``sandbox_vm/`` via ``docker`` /
+``docker compose``. All click/type/screenshot actions target the *virtual*
+display inside the container. The host Windows desktop is never hijacked.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+import os
+import re
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from jarvis.config import load_yaml, repo_root
+
+log = logging.getLogger(__name__)
+
+_DEFAULT_CONTAINER = "jarvis-sandbox"
+_DEFAULT_DISPLAY = ":99"
+_DEFAULT_NOVNC = "http://127.0.0.1:6080"
+_DEFAULT_COMPOSE_DIR = "sandbox_vm"
+_DEFAULT_RESOLUTION = (1280, 720)
 
 
 @dataclass(frozen=True)
 class VmActionResult:
     ok: bool
     message: str
+    path: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"ok": self.ok, "message": self.message}
+        if self.path is not None:
+            out["path"] = self.path
+        if self.meta:
+            out["meta"] = dict(self.meta)
+        return out
+
+
+def load_sandbox_config(config_dir: Path | None = None) -> dict[str, Any]:
+    """Merge ``config/permissions.yaml`` sandbox_vm block with defaults."""
+    root = config_dir or (repo_root() / "config")
+    perms = load_yaml(root / "permissions.yaml")
+    raw = perms.get("sandbox_vm") if isinstance(perms, dict) else None
+    cfg: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    cfg.setdefault("hijack_host_desktop", False)
+    cfg.setdefault("novnc_url", _DEFAULT_NOVNC)
+    cfg.setdefault("display", _DEFAULT_DISPLAY)
+    cfg.setdefault("container_name", _DEFAULT_CONTAINER)
+    cfg.setdefault("compose_dir", _DEFAULT_COMPOSE_DIR)
+    cfg.setdefault("compose_file", "docker-compose.yml")
+    cfg.setdefault("width", _DEFAULT_RESOLUTION[0])
+    cfg.setdefault("height", _DEFAULT_RESOLUTION[1])
+    cfg.setdefault("screenshot_dir", "out/sandbox")
+    return cfg
+
+
+RunFn = Callable[[Sequence[str], float | None], subprocess.CompletedProcess[str]]
+
+
+def _default_run(
+    argv: Sequence[str],
+    timeout: float | None = 60.0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        list(argv),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 class VmController:
@@ -16,20 +83,515 @@ class VmController:
 
     name = "vm_controller"
 
-    def screenshot(self) -> VmActionResult:
-        return VmActionResult(
-            ok=False,
-            message="vm_controller.screenshot is a Phase 3 stub (sandbox_vm + Xvfb).",
+    def __init__(
+        self,
+        config: Mapping[str, Any] | None = None,
+        *,
+        repo: Path | None = None,
+        runner: RunFn | None = None,
+        which: Callable[[str], str | None] | None = None,
+        start_settle_sec: float = 1.0,
+    ) -> None:
+        self._cfg = dict(config) if config is not None else load_sandbox_config()
+        if self._cfg.get("hijack_host_desktop") is True:
+            raise ValueError(
+                "sandbox_vm.hijack_host_desktop must stay false — "
+                "GUI automation belongs in the VM only"
+            )
+        self._repo = (repo or repo_root()).resolve()
+        self._run = runner or _default_run
+        self._which = which or shutil.which
+        self._start_settle_sec = max(0.0, float(start_settle_sec))
+        self.container = str(self._cfg.get("container_name") or _DEFAULT_CONTAINER)
+        self.display = str(self._cfg.get("display") or _DEFAULT_DISPLAY)
+        self.novnc_url = str(self._cfg.get("novnc_url") or _DEFAULT_NOVNC).rstrip("/")
+        compose_rel = str(self._cfg.get("compose_dir") or _DEFAULT_COMPOSE_DIR)
+        compose_path = Path(compose_rel)
+        self.compose_dir = (
+            compose_path.resolve()
+            if compose_path.is_absolute()
+            else (self._repo / compose_path).resolve()
+        )
+        self.compose_file = str(self._cfg.get("compose_file") or "docker-compose.yml")
+        self.width = int(self._cfg.get("width") or _DEFAULT_RESOLUTION[0])
+        self.height = int(self._cfg.get("height") or _DEFAULT_RESOLUTION[1])
+        shot_rel = str(self._cfg.get("screenshot_dir") or "out/sandbox")
+        shot_path = Path(shot_rel)
+        self.screenshot_dir = (
+            shot_path.resolve()
+            if shot_path.is_absolute()
+            else (self._repo / shot_path).resolve()
         )
 
-    def click(self, x: int, y: int) -> VmActionResult:
+    # ------------------------------------------------------------------ docker
+
+    def _docker_bin(self) -> str | None:
+        return self._which("docker")
+
+    def _compose_argv(self, *args: str) -> list[str] | None:
+        docker = self._docker_bin()
+        if not docker:
+            return None
+        compose_path = self.compose_dir / self.compose_file
+        return [
+            docker,
+            "compose",
+            "-f",
+            str(compose_path),
+            "--project-directory",
+            str(self.compose_dir),
+            *args,
+        ]
+
+    def _exec_argv(self, *inner: str) -> list[str] | None:
+        docker = self._docker_bin()
+        if not docker:
+            return None
+        return [docker, "exec", self.container, *inner]
+
+    def _run_checked(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float | None = 120.0,
+        action: str,
+    ) -> VmActionResult | subprocess.CompletedProcess[str]:
+        try:
+            proc = self._run(argv, timeout)
+        except FileNotFoundError:
+            return VmActionResult(
+                ok=False,
+                message=f"{action}: docker not found on PATH "
+                "(install Docker Desktop + WSL2 on Windows)",
+            )
+        except subprocess.TimeoutExpired:
+            return VmActionResult(ok=False, message=f"{action}: timed out")
+        except OSError as exc:
+            return VmActionResult(ok=False, message=f"{action}: {exc}")
+        return proc
+
+    # ------------------------------------------------------------------ public
+
+    def start(self, *, build: bool = True) -> VmActionResult:
+        """Start (and optionally build) the sandbox compose service."""
+        if not self.compose_dir.is_dir():
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox compose dir missing: {self.compose_dir}",
+            )
+        args = ["up", "-d"]
+        if build:
+            args.append("--build")
+        argv = self._compose_argv(*args)
+        if argv is None:
+            return VmActionResult(
+                ok=False,
+                message="docker not found on PATH — install Docker Desktop (WSL2)",
+            )
+        result = self._run_checked(argv, timeout=600.0, action="sandbox start")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox start failed (exit {result.returncode}): {err[:500]}",
+            )
+        # Brief settle so Xvfb/noVNC can come up before status probes.
+        if self._start_settle_sec:
+            time.sleep(self._start_settle_sec)
+        status = self.status()
+        url = f"{self.novnc_url}/vnc.html"
+        if status.ok:
+            return VmActionResult(
+                ok=True,
+                message=f"sandbox running — watch at {url}",
+                meta={"novnc_url": url, **status.meta},
+            )
         return VmActionResult(
-            ok=False,
-            message=f"vm_controller.click({x}, {y}) is a Phase 3 stub — never hijacks host desktop.",
+            ok=True,
+            message=(
+                f"sandbox container started; display still warming up. "
+                f"Open {url} in ~20s. Detail: {status.message}"
+            ),
+            meta={"novnc_url": url, "warming_up": True},
         )
 
-    def type_text(self, text: str) -> VmActionResult:
-        return VmActionResult(
-            ok=False,
-            message=f"vm_controller.type_text({text!r}) is a Phase 3 stub.",
+    def stop(self) -> VmActionResult:
+        argv = self._compose_argv("down")
+        if argv is None:
+            return VmActionResult(
+                ok=False,
+                message="docker not found on PATH — install Docker Desktop (WSL2)",
+            )
+        result = self._run_checked(argv, timeout=120.0, action="sandbox stop")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox stop failed (exit {result.returncode}): {err[:500]}",
+            )
+        return VmActionResult(ok=True, message="sandbox stopped")
+
+    def status(self) -> VmActionResult:
+        """Report whether the container (and ideally DISPLAY) is up."""
+        docker = self._docker_bin()
+        if not docker:
+            return VmActionResult(
+                ok=False,
+                message="docker not found on PATH — install Docker Desktop (WSL2)",
+                meta={"docker": False, "running": False},
+            )
+        inspect = self._run_checked(
+            [
+                docker,
+                "inspect",
+                "-f",
+                "{{.State.Running}}",
+                self.container,
+            ],
+            timeout=30.0,
+            action="sandbox status",
         )
+        if isinstance(inspect, VmActionResult):
+            return inspect
+        running = inspect.returncode == 0 and inspect.stdout.strip().lower() == "true"
+        meta: dict[str, Any] = {
+            "docker": True,
+            "running": running,
+            "container": self.container,
+            "display": self.display,
+            "novnc_url": f"{self.novnc_url}/vnc.html",
+            "hijack_host_desktop": False,
+        }
+        if not running:
+            detail = (inspect.stderr or inspect.stdout or "").strip()
+            msg = "sandbox container is not running — try: jarvis sandbox start"
+            if detail and "No such object" not in detail:
+                msg = f"{msg} ({detail[:200]})"
+            return VmActionResult(ok=False, message=msg, meta=meta)
+
+        # Probe virtual display (best-effort).
+        display_ok = False
+        probe = self._run_checked(
+            [
+                docker,
+                "exec",
+                self.container,
+                "xdpyinfo",
+                "-display",
+                self.display,
+            ],
+            timeout=15.0,
+            action="sandbox display probe",
+        )
+        if isinstance(probe, subprocess.CompletedProcess):
+            display_ok = probe.returncode == 0
+        meta["display_up"] = display_ok
+        if display_ok:
+            return VmActionResult(
+                ok=True,
+                message=(
+                    f"sandbox ready on {self.display} — "
+                    f"watch {self.novnc_url}/vnc.html"
+                ),
+                meta=meta,
+            )
+        return VmActionResult(
+            ok=True,
+            message=(
+                f"sandbox container running; display {self.display} not ready yet — "
+                f"watch {self.novnc_url}/vnc.html"
+            ),
+            meta=meta,
+        )
+
+    def screenshot(self, dest: Path | str | None = None) -> VmActionResult:
+        """Capture the virtual display and copy the PNG to the host."""
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(
+                ok=False,
+                message=status.message or "sandbox not running",
+                meta=dict(status.meta),
+            )
+        self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+        if dest is None:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            host_path = self.screenshot_dir / f"sandbox-{stamp}.png"
+        else:
+            host_path = Path(dest)
+            if not host_path.is_absolute():
+                host_path = self.screenshot_dir / host_path
+            host_path.parent.mkdir(parents=True, exist_ok=True)
+
+        remote = f"/tmp/jarvis-shot-{os.getpid()}.png"
+        # Prefer scrot; fall back to ImageMagick import.
+        shot_cmd = (
+            f"DISPLAY={self.display} scrot -o {remote} "
+            f"|| DISPLAY={self.display} import -window root {remote}"
+        )
+        argv = self._exec_argv("bash", "-lc", shot_cmd)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=60.0, action="sandbox screenshot")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox screenshot failed: {err[:500]}",
+                meta=dict(status.meta),
+            )
+
+        docker = self._docker_bin()
+        assert docker is not None
+        cp = self._run_checked(
+            [docker, "cp", f"{self.container}:{remote}", str(host_path)],
+            timeout=60.0,
+            action="sandbox screenshot copy",
+        )
+        # Best-effort cleanup inside the container.
+        cleanup = self._exec_argv("rm", "-f", remote)
+        if cleanup is not None:
+            try:
+                self._run(cleanup, 15.0)
+            except Exception:  # noqa: BLE001 — cleanup must not mask success
+                pass
+
+        if isinstance(cp, VmActionResult):
+            return cp
+        if cp.returncode != 0:
+            err = (cp.stderr or cp.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox screenshot copy failed: {err[:500]}",
+            )
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox screenshot → {host_path}",
+            path=str(host_path),
+            meta={"display": self.display, "hijack_host_desktop": False},
+        )
+
+    def click(self, x: int, y: int, *, button: int = 1) -> VmActionResult:
+        """Click inside the virtual display (xdotool). Never touches the host."""
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing click: hijack_host_desktop is enabled (must be false)",
+            )
+        try:
+            xi, yi = int(x), int(y)
+        except (TypeError, ValueError):
+            return VmActionResult(ok=False, message=f"invalid click coords: {x!r}, {y!r}")
+        if xi < 0 or yi < 0 or xi > self.width * 2 or yi > self.height * 2:
+            return VmActionResult(
+                ok=False,
+                message=f"click ({xi}, {yi}) outside soft bounds "
+                f"(0..{self.width * 2}, 0..{self.height * 2})",
+            )
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+
+        cmd = (
+            f"DISPLAY={self.display} xdotool mousemove --sync {xi} {yi} "
+            f"click {int(button)}"
+        )
+        argv = self._exec_argv("bash", "-lc", cmd)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox click")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox click failed: {err[:500]}",
+            )
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox click ({xi}, {yi}) on {self.display}",
+            meta={"x": xi, "y": yi, "hijack_host_desktop": False},
+        )
+
+    def type_text(self, text: str, *, delay_ms: int = 12) -> VmActionResult:
+        """Type into the focused VM window via xdotool. Host keyboard untouched."""
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing type: hijack_host_desktop is enabled (must be false)",
+            )
+        raw = text if text is not None else ""
+        if raw == "":
+            return VmActionResult(ok=False, message="sandbox type_text: empty string")
+        if len(raw) > 4000:
+            return VmActionResult(
+                ok=False,
+                message="sandbox type_text: text too long (max 4000 chars)",
+            )
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+
+        # docker exec -e avoids shell-quoting the typed text on the host.
+        docker = self._docker_bin()
+        if not docker:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        exec_argv = [
+            docker,
+            "exec",
+            "-e",
+            f"JARVIS_TYPE_TEXT={raw}",
+            self.container,
+            "bash",
+            "-lc",
+            f'DISPLAY={self.display} xdotool type --delay {int(delay_ms)} -- "$JARVIS_TYPE_TEXT"',
+        ]
+        result = self._run_checked(exec_argv, timeout=120.0, action="sandbox type")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox type failed: {err[:500]}",
+            )
+        preview = raw if len(raw) <= 80 else raw[:77] + "..."
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox typed {preview!r} on {self.display}",
+            meta={"chars": len(raw), "hijack_host_desktop": False},
+        )
+
+    def open_browser(self, url: str = "about:blank") -> VmActionResult:
+        """Launch Chromium inside the VM (does not open a host browser)."""
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        safe = (url or "about:blank").strip()
+        if not re.match(r"^(https?://|about:)", safe, re.I):
+            return VmActionResult(
+                ok=False,
+                message="open_browser: only http(s) or about: URLs allowed",
+            )
+        cmd = f"DISPLAY={self.display} nohup chromium {shlex_quote(safe)} >/tmp/chrome.log 2>&1 &"
+        argv = self._exec_argv("bash", "-lc", cmd)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox open_browser")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(ok=False, message=f"open_browser failed: {err[:500]}")
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox opened browser → {safe}",
+            meta={"url": safe, "hijack_host_desktop": False},
+        )
+
+
+def shlex_quote(value: str) -> str:
+    """Minimal single-quote for embedding in bash -lc (stdlib shlex.quote)."""
+    import shlex
+
+    return shlex.quote(value)
+
+
+# ---------------------------------------------------------------------------
+# Phrase helpers (CLI / HUD)
+# ---------------------------------------------------------------------------
+
+_SANDBOX_HINTS = (
+    "in sandbox",
+    "in the sandbox",
+    "via sandbox",
+    "using sandbox",
+    "on sandbox",
+    "in the vm",
+    "in vm",
+    "in the virtual desktop",
+    "virtual desktop",
+    "sandboxed",
+)
+
+
+def wants_sandbox(user_text: str) -> bool:
+    """True when the utterance clearly asks for the sandboxed desktop."""
+    lowered = (user_text or "").strip().lower()
+    if not lowered:
+        return False
+    if lowered.startswith("sandbox ") or lowered == "sandbox":
+        return True
+    if lowered.startswith("start sandbox") or lowered.startswith("stop sandbox"):
+        return True
+    return any(h in lowered for h in _SANDBOX_HINTS)
+
+
+_STRIP_SANDBOX_SUFFIX = re.compile(
+    r"\s+(?:in|into|on|via|using)\s+(?:the\s+)?"
+    r"(?:sandbox|vm|virtual\s+desktop)\s*[.!]?\s*$",
+    re.I,
+)
+_STRIP_SANDBOX_PREFIX = re.compile(
+    r"^(?:sandbox|vm)\s*[:\-]?\s+",
+    re.I,
+)
+
+
+def strip_sandbox_hint(user_text: str) -> str:
+    """Remove 'in sandbox' / 'sandbox:' wrappers so desktop intent parsers still match."""
+    text = (user_text or "").strip()
+    text = _STRIP_SANDBOX_PREFIX.sub("", text)
+    text = _STRIP_SANDBOX_SUFFIX.sub("", text)
+    return text.strip()
+
+
+_SANDBOX_STATUS = re.compile(
+    r"^(?:sandbox\s+status|status\s+(?:of\s+)?(?:the\s+)?sandbox|"
+    r"is\s+(?:the\s+)?sandbox\s+running)[?.!]*$",
+    re.I,
+)
+_SANDBOX_START = re.compile(
+    r"^(?:(?:please\s+)?(?:start|launch|boot)(?:\s+the)?\s+sandbox|"
+    r"sandbox\s+start)[!.]*$",
+    re.I,
+)
+_SANDBOX_STOP = re.compile(
+    r"^(?:(?:please\s+)?(?:stop|shutdown|shut\s+down)(?:\s+the)?\s+sandbox|"
+    r"sandbox\s+stop)[!.]*$",
+    re.I,
+)
+_SANDBOX_SHOT = re.compile(
+    r"^(?:(?:take\s+a\s+)?(?:sandbox\s+)?screenshot(?:\s+in\s+(?:the\s+)?sandbox)?|"
+    r"sandbox\s+screenshot)[!.]*$",
+    re.I,
+)
+
+
+def parse_sandbox_command(user_text: str) -> str | None:
+    """
+    Return a high-level sandbox command name when the utterance is a control verb.
+
+    Values: ``start`` | ``stop`` | ``status`` | ``screenshot`` | None
+    """
+    text = (user_text or "").strip()
+    if not text:
+        return None
+    if _SANDBOX_START.match(text):
+        return "start"
+    if _SANDBOX_STOP.match(text):
+        return "stop"
+    if _SANDBOX_STATUS.match(text):
+        return "status"
+    if _SANDBOX_SHOT.match(text) and wants_sandbox(text):
+        return "screenshot"
+    if text.lower() in {"sandbox status", "sandbox start", "sandbox stop"}:
+        return text.lower().split()[-1]
+    return None

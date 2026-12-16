@@ -1,4 +1,4 @@
-# Architecture (Phase 1)
+# Architecture (Phase 1–3)
 
 ```text
 Trigger → CaptureProvider → ContextPacket
@@ -12,9 +12,14 @@ Trigger → CaptureProvider → ContextPacket
 Arm path (stub now):
   SkillCommand → SafetyGate → SimulatedArm (+ KinematicsAdapter)
 
-Desktop path (Windows type/click):
+Host desktop path (legacy, gated):
   HUD phrase → parse_desktop_intent → DesktopSafetyGate → pyautogui / stub
   (dry_run + require_confirm in configs/safety.yaml desktop:)
+
+Sandbox desktop path (Phase 3 — preferred for GUI):
+  HUD/CLI "… in sandbox" → VmController → docker exec xdotool/scrot
+  sandbox_vm: Ubuntu + XFCE + Xvfb + x11vnc + noVNC + Chromium
+  Watch: http://127.0.0.1:6080/vnc.html — host mouse never hijacked
 ```
 
-See plan: project store `plans/jarvis-feasibility.plan.md`.
+See plan: project store `plans/jarvis-feasibility.plan.md`. Docs: `docs/sandbox-vm.md`.

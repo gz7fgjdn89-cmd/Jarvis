@@ -27,6 +27,12 @@ from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
 from jarvis.routing.describe import truncate_screen_describe
 from jarvis.routing.policy import RoutingOrchestrator
+from jarvis.tools.vm_controller import (
+    VmController,
+    parse_sandbox_command,
+    strip_sandbox_hint,
+    wants_sandbox,
+)
 
 if TYPE_CHECKING:
     from jarvis.core.orchestrator import BrainOrchestrator, ChatTurn
@@ -85,13 +91,14 @@ def is_screen_ask(user_text: str) -> bool:
 
 
 class JarvisBridge:
-    """pywebview js_api — Phase 1–2 brain chat + legacy screen/desktop helpers."""
+    """pywebview js_api — Phase 1–3 brain chat + sandbox / legacy screen helpers."""
 
     def __init__(
         self,
         window: Any | None = None,
         *,
         brain: Any | None = None,
+        vm: VmController | None = None,
     ) -> None:
         # Underscore: pywebview js_api discovery skips _attrs. A public
         # ``self.window`` makes it walk Window.native → AccessibilityObject
@@ -109,6 +116,7 @@ class JarvisBridge:
         self._pending_desktop: DesktopIntent | None = None
         # Lazy: do not construct BrainOrchestrator (or import Ollama helpers) at HUD open.
         self._brain = brain
+        self._vm = vm
         self._launch_update_started = False
         # Gate JS pushes until the boot overlay dismisses — concurrent evaluate_js
         # during early WebView2 boot can native-crash Edge and tear the window down.
@@ -123,6 +131,11 @@ class JarvisBridge:
         self._js_eval_worker.start()
         self.status.on_change(self._push_status)
         self.status.set("Idle")
+
+    def _vm_controller(self) -> VmController:
+        if self._vm is None:
+            self._vm = VmController()
+        return self._vm
 
     def _orchestrator(self) -> Any:
         """Create the brain on first chat turn only — never during window open."""
@@ -682,6 +695,10 @@ class JarvisBridge:
         if is_cancel_utterance(user_text):
             return self.confirm_desktop_action(confirm=False)
 
+        # Phase 3: sandbox control / type·click inside the VM (never host mouse).
+        if wants_sandbox(user_text):
+            return self._run_sandbox_turn(user_text)
+
         # Explicit screen vision (or empty SEND glance) — legacy VLM describe.
         if is_screen_ask(user_text):
             return self._run_screen_describe_turn(user_text)
@@ -692,9 +709,102 @@ class JarvisBridge:
             if desktop_intent.action == "search":
                 return self._run_brain_turn(user_text)
             if desktop_intent.action in _HOST_DESKTOP_ACTIONS:
+                # Host path stays dry-run + confirm (gated).
                 return self._run_desktop_turn(desktop_intent, confirmed=False)
 
         return self._run_brain_turn(user_text)
+
+    def _run_sandbox_turn(self, user_text: str) -> dict[str, Any]:
+        """Start/status/screenshot/click/type inside sandbox_vm (no host hijack)."""
+        import urllib.parse
+
+        vm = self._vm_controller()
+        control = parse_sandbox_command(user_text)
+        intent_label = control or "status"
+        self.status.set("Sandbox…")
+
+        if control == "start":
+            result = vm.start()
+        elif control == "stop":
+            result = vm.stop()
+        elif control == "status":
+            result = vm.status()
+        elif control == "screenshot":
+            result = vm.screenshot()
+        else:
+            intent = parse_desktop_intent(strip_sandbox_hint(user_text))
+            if intent is None:
+                # Bare "sandbox" / "in the vm" → status.
+                result = vm.status()
+                intent_label = "status"
+            elif intent.action == "click":
+                intent_label = "click"
+                if intent.x is None or intent.y is None:
+                    self.status.set("Idle")
+                    return {
+                        "ok": False,
+                        "reply": (
+                            "Sandbox click needs coordinates, e.g. "
+                            "`click 640 360 in sandbox`."
+                        ),
+                        "status": "Idle",
+                        "lane": "sandbox",
+                        "intent": "sandbox_click",
+                        "desktop_action": False,
+                        "sandbox_action": True,
+                        "brain": False,
+                    }
+                result = vm.click(intent.x, intent.y)
+            elif intent.action == "type_text":
+                intent_label = "type_text"
+                result = vm.type_text(intent.text or "")
+            elif intent.action == "search":
+                intent_label = "search"
+                q = (intent.text or "").strip()
+                url = "https://duckduckgo.com/?q=" + urllib.parse.quote(q)
+                result = vm.open_browser(url)
+            elif intent.action == "focus_window":
+                self.status.set("Idle")
+                return {
+                    "ok": False,
+                    "reply": (
+                        "Focus is host-desktop only. In the sandbox, open apps "
+                        "with `start sandbox` then type/click inside the VM."
+                    ),
+                    "status": "Idle",
+                    "lane": "sandbox",
+                    "intent": "sandbox_focus",
+                    "desktop_action": False,
+                    "sandbox_action": True,
+                    "brain": False,
+                }
+            else:
+                result = vm.status()
+                intent_label = "status"
+
+        reply = result.message
+        if result.path:
+            reply = f"{reply}\n{result.path}"
+        novnc = result.meta.get("novnc_url") if result.meta else None
+        if novnc and "http" in str(novnc):
+            reply = f"{reply}\nWatch: {novnc}"
+
+        self.status.set("Idle")
+        return {
+            "ok": result.ok,
+            "reply": reply,
+            "status": self.status.text,
+            "lane": "sandbox",
+            "intent": f"sandbox_{intent_label}",
+            "capture": result.path,
+            "target_mode": None,
+            "screen_ask": False,
+            "desktop_action": False,
+            "sandbox_action": True,
+            "brain": False,
+            "novnc_url": novnc,
+            "hijack_host_desktop": False,
+        }
 
     def _run_screen_describe_turn(self, user_text: str) -> dict[str, Any]:
         """Legacy capture → local VLM describe for explicit screen asks."""
