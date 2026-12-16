@@ -1,0 +1,72 @@
+# Phase 1 — local-first brain + Grok 4.7 outsource (blueprint source of truth).
+# Host: Windows + AMD RX 5700 (~8 GB VRAM) — Ollama or LM Studio with Vulkan.
+
+dispatcher:
+  # Prefer Ollama; fall back to LM Studio OpenAI-compatible API if Ollama is down.
+  preferred_engine: ollama  # ollama | lmstudio
+  model: qwen2.5:7b
+  # Accept these installed tags as satisfying the dispatcher model (Q4_K_M / Instruct).
+  model_aliases:
+    - qwen2.5:7b
+    - qwen2.5:7b-instruct
+    - qwen2.5:7b-instruct-q4_K_M
+    - qwen2.5-7b-instruct-q4_k_m
+  quant: Q4_K_M
+  ollama:
+    host: http://127.0.0.1:11434
+    chat_path: /api/chat
+    tags_path: /api/tags
+    version_path: /api/version
+  lmstudio:
+    host: http://127.0.0.1:1234/v1
+    models_path: /models
+    chat_path: /chat/completions
+  timeout_sec: 120
+  max_tokens: 1024
+
+grok:
+  # Real calls need XAI_API_KEY in the environment (never commit secrets).
+  # Premium Grok chat subscription is NOT an API key.
+  enabled: true
+  model: grok-4.7
+  api_base: https://api.x.ai/v1
+  chat_path: /chat/completions
+  timeout_sec: 120
+  max_tokens: 2048
+  # Fallback when local inference is unreachable or errors.
+  fallback_on_local_failure: true
+
+routing:
+  # Intents that always escalate to Grok 4.7 (when API key is present).
+  force_grok_intents:
+    - complex_code
+    - deep_reasoning
+  # Heuristic keyword cues for intent classification (Phase 1 — no second VLM).
+  intent_hints:
+    complex_code:
+      - refactor
+      - architecture
+      - multi-file
+      - design pattern
+      - unit test suite
+      - pull request
+      - debug this codebase
+    deep_reasoning:
+      - prove
+      - reason step by step
+      - deep analysis
+      - tradeoffs
+      - compare approaches
+      - long-term plan
+    simple_chat:
+      - hello
+      - hi
+      - thanks
+      - summarize
+      - what is
+      - explain briefly
+
+specialists:
+  # Phase 4 — stubs only in Phase 1.
+  coder_model: qwen2.5-coder:7b
+  vision_model: qwen2.5-vl:7b

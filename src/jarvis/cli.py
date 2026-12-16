@@ -193,12 +193,56 @@ def cmd_update(args: argparse.Namespace) -> int:
     return 0 if result.get("ok") else 1
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Probe Ollama / LM Studio on this machine (run on Ferdinand's Windows PC)."""
+    from jarvis.system_check import format_report, print_report_json, run_system_check
+
+    report = run_system_check()
+    if getattr(args, "json", False):
+        print(print_report_json(report))
+    else:
+        print(format_report(report))
+    return 0 if report.ok else 1
+
+
+def cmd_brain(args: argparse.Namespace) -> int:
+    """Blueprint Phase 1 chat through BrainOrchestrator (local Qwen / Grok 4.7)."""
+    from jarvis.core.orchestrator import BrainOrchestrator
+
+    orch = BrainOrchestrator()
+    turn = orch.chat(args.message, force_intent=args.intent)
+    print(f"intent={turn.intent} lane={turn.lane} engine={turn.engine} model={turn.model}")
+    print(f"reason={turn.reason}")
+    print(turn.text)
+    return 0 if turn.ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1 CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("smoke", help="Run dry stub path (no GPU/API keys)")
     s.set_defaults(func=cmd_smoke)
+
+    ck = sub.add_parser(
+        "check",
+        help="Probe local Ollama (:11434) and LM Studio (:1234/v1) — run on Windows host",
+    )
+    ck.add_argument("--json", action="store_true", help="Machine-readable output")
+    ck.set_defaults(func=cmd_check)
+
+    br = sub.add_parser(
+        "brain",
+        help="Phase 1 brain: local Qwen2.5-7B chat; complex_code/deep_reasoning → Grok 4.7",
+    )
+    br.add_argument("message", help="User message")
+    br.add_argument(
+        "--intent",
+        choices=["simple_chat", "complex_code", "deep_reasoning"],
+        default=None,
+        help="Force intent (otherwise heuristic from config/models.yaml)",
+    )
+    br.set_defaults(func=cmd_brain)
 
     c = sub.add_parser("capture", help="Capture one frame via configured provider")
     c.set_defaults(func=cmd_capture)
