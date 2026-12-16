@@ -67,7 +67,7 @@ pytest
 
 ## Speech
 
-- TTS: `edge-tts` British `en-GB-RyanNeural` (default) → SAPI5 `pyttsx3` fallback (`configs/speech.yaml`).
+- TTS: `edge-tts` British `en-GB-OliverNeural` (default; brief spoken line only) → SAPI5 `pyttsx3` fallback (`configs/speech.yaml`).
 - STT: SpeechRecognition + sounddevice (optional extra); stub without mic/extras.
 
 ## Suggested local models (this host: RX 5700 ~8 GB VRAM)

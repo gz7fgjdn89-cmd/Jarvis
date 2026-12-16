@@ -46,7 +46,7 @@ jarvis update --check-only
 - Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
 - Ask **what's on screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
 - Ask **type "…" in chrome** / **focus …** / **click …** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`). Prefer sandbox VM later (Phase 3).
-- **TTS:** British neural `en-GB-RyanNeural` via `edge-tts` (network); SAPI5 fallback.
+- **TTS:** British neural `en-GB-OliverNeural` via `edge-tts` (network; short spoken lines); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 
 See `docs/desktop.md` and `docs/ollama.md`.

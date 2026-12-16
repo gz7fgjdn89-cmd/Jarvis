@@ -319,6 +319,49 @@ def test_speak_and_listen_return_to_idle():
     assert bridge.get_status() == "Idle"
 
 
+def test_speech_prefs_expose_brief_tts_flags():
+    bridge = JarvisBridge(window=None)
+    prefs = bridge.speech_prefs()
+    assert prefs["speak_status_cues"] is True
+    assert prefs["max_spoken_chars"] >= 24
+    assert "Oliver" in prefs["edge_voice"] or prefs["edge_voice"].startswith("en-GB")
+    assert bridge.spoken_cue_for_status("Searching…") == "Searching the web."
+
+
+def test_brain_turn_includes_brief_spoken(monkeypatch):
+    from jarvis.core.orchestrator import ChatTurn
+
+    bridge = JarvisBridge(window=None)
+
+    class FakeOrch:
+        def classify_intent(self, text):
+            return "web_search"
+
+        def chat(self, text):
+            return ChatTurn(
+                ok=True,
+                text=(
+                    "Here is a long synthesized answer about drivers with many "
+                    "sentences that must not be spoken aloud in full by TTS.\n"
+                    "- hit one\n- hit two\n- hit three"
+                ),
+                lane="local",
+                intent="web_search",
+                engine="stub",
+                model="stub",
+                reason="test",
+                search_provider="ddg",
+                search_hits=[{"title": "a"}],
+            )
+
+    monkeypatch.setattr(bridge, "_orchestrator", lambda: FakeOrch())
+    result = bridge.run_smoke_turn("search for AMD Vulkan")
+    assert result["brain"] is True
+    assert "long synthesized" in result["reply"]
+    assert result["spoken"] == "Search complete."
+    assert len(result["spoken"]) <= bridge._spoken_max
+
+
 def test_apply_updates_asks_before_dirty(monkeypatch):
     bridge = JarvisBridge(window=None)
 

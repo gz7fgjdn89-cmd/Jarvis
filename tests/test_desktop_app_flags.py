@@ -104,6 +104,12 @@ def test_boot_overlay_markup_and_guards():
     assert "await bridge.run_smoke_turn(" not in js
     assert "await bridge.on_launch_update_check(" not in js
     assert "await bridge.speak(" not in js
+    # Brief Jarvis voice: prefer bridge `spoken`, never narrate full reply.
+    assert "lineToSpeak" in js
+    assert "result.spoken" in js
+    assert "speak_status_cues" in js
+    assert "Searching the web." in js
+    assert ".slice(0, 400)" not in js
     assert "await bridge.listen()" not in js
     assert "await bridge.check_for_updates()" not in js
     assert "await bridge.apply_updates(" not in js
