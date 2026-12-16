@@ -1,0 +1,33 @@
+# Jarvis Phase 3 — sandboxed virtual desktop (Docker Desktop + WSL2 on Windows).
+#
+#   cd sandbox_vm
+#   docker compose up -d --build
+#   # watch: http://127.0.0.1:6080/vnc.html
+#   docker compose down
+#
+# Host Windows mouse / keyboard are never hijacked — all GUI actions stay
+# inside this container's Xvfb display (:99).
+
+services:
+  sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jarvis-sandbox:local
+    container_name: jarvis-sandbox
+    ports:
+      - "6080:6080"   # noVNC (browser view)
+      - "5900:5900"   # raw VNC (optional; prefer noVNC)
+    environment:
+      DISPLAY_NUM: "99"
+      RESOLUTION: "1280x720x24"
+      VNC_PORT: "5900"
+      NOVNC_PORT: "6080"
+    shm_size: "256mb"
+    # Chrome needs a writable /dev/shm; keep IPC private.
+    security_opt:
+      - seccomp:unconfined
+    volumes:
+      # Optional host share for screenshots / downloads (repo out/).
+      - ../out/sandbox:/home/jarvis/out
+    restart: unless-stopped

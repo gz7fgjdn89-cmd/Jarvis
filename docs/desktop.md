@@ -2,7 +2,7 @@
 
 Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, live **web search**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `Talking to Grok…`.
 
-Explicit **what's on screen?** still uses the legacy capture → VLM path. Host **type / focus / click** stay dry-run + confirm (Phase 3 moves GUI to `sandbox_vm`).
+Explicit **what's on screen?** still uses the legacy capture → VLM path. Host **type / focus / click** stay dry-run + confirm. Prefer Phase 3 sandbox phrases (`type hi in sandbox`, `start sandbox`) — see [`docs/sandbox-vm.md`](sandbox-vm.md).
 
 ## Why pywebview (not Electron/Tauri)
 

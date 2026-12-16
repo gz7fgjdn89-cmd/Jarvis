@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import urllib.parse
+from typing import Any
 
 from jarvis.arm.sim import SimulatedArm
 from jarvis.capture.screen import build_capture_provider, target_from_config
@@ -10,6 +12,7 @@ from jarvis.config import load_configs
 from jarvis.core.types import SkillCommand, SkillName
 from jarvis.routing.policy import RoutingOrchestrator
 from jarvis.state.audit import AuditLog
+from jarvis.tools.vm_controller import VmActionResult, VmController
 
 logging.basicConfig(
     level=logging.INFO,
@@ -72,6 +75,7 @@ def cmd_smoke(_: argparse.Namespace) -> int:
 
     from jarvis.desktop.automation import DesktopAutomation
     from jarvis.desktop.intent import parse_desktop_intent
+    from jarvis.tools.vm_controller import VmController
 
     desk = DesktopAutomation(safety)
     desk_intent = parse_desktop_intent('type "smoke" in chrome')
@@ -85,6 +89,15 @@ def cmd_smoke(_: argparse.Namespace) -> int:
         "desktop",
         {"ok": desk_result.ok, "message": desk_result.message},
     )
+
+    # Phase 3: sandbox status is dry/CI-safe (ok=False without Docker is fine).
+    vm = VmController()
+    vm_status = vm.status()
+    print(
+        f"sandbox: ok={vm_status.ok} hijack={vm_status.meta.get('hijack_host_desktop')} "
+        f"{vm_status.message}"
+    )
+    audit.record("sandbox", {"ok": vm_status.ok, "message": vm_status.message})
 
     print("smoke OK")
     return 0
@@ -118,16 +131,32 @@ def cmd_arm(args: argparse.Namespace) -> int:
 
 
 def cmd_desktop(args: argparse.Namespace) -> int:
-    """Dry-run / live desktop focus·type·click·search (see configs/safety.yaml desktop)."""
+    """Dry-run / live desktop focus·type·click·search (see configs/safety.yaml desktop).
+
+    Phrases that mention sandbox / virtual desktop route to VmController instead
+    of host pyautogui (host path stays gated).
+    """
     from jarvis.desktop.automation import DesktopAutomation
     from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
+    from jarvis.tools.vm_controller import (
+        VmController,
+        strip_sandbox_hint,
+        wants_sandbox,
+    )
+
+    phrase = args.phrase
+    use_sandbox = bool(getattr(args, "sandbox", False)) or (
+        bool(phrase) and wants_sandbox(phrase)
+    )
+    if use_sandbox:
+        return _run_desktop_in_sandbox(args)
 
     cfgs = load_configs()
     auto = DesktopAutomation(cfgs["safety"])
-    if args.phrase:
-        intent = parse_desktop_intent(args.phrase)
+    if phrase:
+        intent = parse_desktop_intent(strip_sandbox_hint(phrase) if use_sandbox else phrase)
         if intent is None:
-            print(f"Could not parse desktop intent from: {args.phrase!r}")
+            print(f"Could not parse desktop intent from: {phrase!r}")
             return 2
     else:
         intent = DesktopIntent(
@@ -143,6 +172,111 @@ def cmd_desktop(args: argparse.Namespace) -> int:
     if result.needs_confirm:
         print("Re-run with --confirm for live input (never elevates privileges).")
         return 2
+    return 0 if result.ok else 1
+
+
+def _run_desktop_in_sandbox(args: argparse.Namespace) -> int:
+    """Execute type/click (or control verbs) inside the sandboxed VM."""
+    from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
+    from jarvis.tools.vm_controller import (
+        VmController,
+        parse_sandbox_command,
+        strip_sandbox_hint,
+    )
+
+    vm = VmController()
+    phrase = args.phrase
+    if phrase:
+        control = parse_sandbox_command(phrase)
+        if control == "start":
+            result = vm.start()
+        elif control == "stop":
+            result = vm.stop()
+        elif control == "status":
+            result = vm.status()
+        elif control == "screenshot":
+            result = vm.screenshot()
+        else:
+            intent = parse_desktop_intent(strip_sandbox_hint(phrase))
+            if intent is None:
+                print(f"Could not parse sandbox intent from: {phrase!r}")
+                print("Try: jarvis sandbox status | click X Y | type TEXT")
+                return 2
+            result = _vm_from_desktop_intent(vm, intent)
+    else:
+        intent = DesktopIntent(
+            action=args.action,
+            text=args.text,
+            window_title=args.window,
+            x=args.x,
+            y=args.y,
+            heuristic=args.heuristic,
+        )
+        result = _vm_from_desktop_intent(vm, intent)
+    print(result)
+    return 0 if result.ok else 1
+
+
+def _vm_from_desktop_intent(vm: VmController, intent: Any) -> VmActionResult:
+    if intent.action == "click":
+        if intent.x is None or intent.y is None:
+            return VmActionResult(
+                ok=False,
+                message="sandbox click needs x,y (heuristics are host-desktop only)",
+            )
+        return vm.click(intent.x, intent.y)
+    if intent.action == "type_text":
+        return vm.type_text(intent.text or "")
+    if intent.action == "search":
+        # Open Chromium to a search URL inside the VM — never host Chrome.
+        q = (intent.text or "").strip()
+        url = "https://duckduckgo.com/?q=" + urllib.parse.quote(q)
+        opened = vm.open_browser(url)
+        if not opened.ok:
+            return opened
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox browser search: {q!r} ({opened.message})",
+            meta=dict(opened.meta),
+        )
+    return VmActionResult(
+        ok=False,
+        message=f"sandbox does not support host action {intent.action!r} yet",
+    )
+
+
+def cmd_sandbox(args: argparse.Namespace) -> int:
+    """Phase 3 sandboxed virtual desktop (Docker + Xvfb + noVNC)."""
+    import json
+
+    from jarvis.tools.vm_controller import VmController
+
+    vm = VmController()
+    action = args.sandbox_action
+    if action == "start":
+        result = vm.start(build=not args.no_build)
+    elif action == "stop":
+        result = vm.stop()
+    elif action == "status":
+        result = vm.status()
+    elif action == "screenshot":
+        result = vm.screenshot(args.out)
+    elif action == "click":
+        result = vm.click(args.x, args.y)
+    elif action == "type":
+        result = vm.type_text(args.text)
+    elif action == "open":
+        result = vm.open_browser(args.url)
+    else:
+        print(f"unknown sandbox action: {action}")
+        return 2
+
+    if getattr(args, "json", False):
+        print(json.dumps(result.as_dict(), indent=2))
+    else:
+        print(f"ok={result.ok} {result.message}")
+        if result.path:
+            print(f"path={result.path}")
     return 0 if result.ok else 1
 
 
@@ -247,7 +381,7 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1–2 CLI")
+    p = argparse.ArgumentParser(prog="jarvis", description="JARVIS Phase 1–3 CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("smoke", help="Run dry stub path (no GPU/API keys)")
@@ -298,13 +432,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser(
         "desktop",
-        help="Desktop automation: focus / type / click / search (pyautogui; dry-run by default)",
+        help="Host desktop automation (dry-run+confirm) or sandbox when phrase says so",
     )
     d.add_argument(
         "phrase",
         nargs="?",
         default=None,
-        help='Natural phrase, e.g. \'type "hello" in chrome\' or \'search for cats\'',
+        help='Natural phrase, e.g. \'type "hello" in chrome\' or \'type hi in sandbox\'',
     )
     d.add_argument(
         "--action",
@@ -327,7 +461,54 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Confirm live input when desktop.dry_run is false",
     )
+    d.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Force Phase 3 sandbox VM (never hijacks host mouse)",
+    )
     d.set_defaults(func=cmd_desktop)
+
+    sb = sub.add_parser(
+        "sandbox",
+        help="Phase 3 sandboxed virtual desktop (Docker + Xvfb + noVNC; no host hijack)",
+    )
+    sb_sub = sb.add_subparsers(dest="sandbox_action", required=True)
+
+    sb_start = sb_sub.add_parser("start", help="docker compose up -d --build")
+    sb_start.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Skip --build (use existing image)",
+    )
+    sb_start.set_defaults(func=cmd_sandbox)
+
+    sb_stop = sb_sub.add_parser("stop", help="docker compose down")
+    sb_stop.set_defaults(func=cmd_sandbox)
+
+    sb_status = sb_sub.add_parser("status", help="Container + virtual display status")
+    sb_status.add_argument("--json", action="store_true")
+    sb_status.set_defaults(func=cmd_sandbox)
+
+    sb_shot = sb_sub.add_parser("screenshot", help="Capture virtual display PNG")
+    sb_shot.add_argument("--out", default=None, help="Host output path (default out/sandbox/)")
+    sb_shot.add_argument("--json", action="store_true")
+    sb_shot.set_defaults(func=cmd_sandbox)
+
+    sb_click = sb_sub.add_parser("click", help="Click inside the VM (xdotool)")
+    sb_click.add_argument("x", type=int)
+    sb_click.add_argument("y", type=int)
+    sb_click.add_argument("--json", action="store_true")
+    sb_click.set_defaults(func=cmd_sandbox)
+
+    sb_type = sb_sub.add_parser("type", help="Type into the focused VM window")
+    sb_type.add_argument("text", help="Text to type inside the sandbox")
+    sb_type.add_argument("--json", action="store_true")
+    sb_type.set_defaults(func=cmd_sandbox)
+
+    sb_open = sb_sub.add_parser("open", help="Open URL in Chromium inside the VM")
+    sb_open.add_argument("url", help="http(s) or about: URL")
+    sb_open.add_argument("--json", action="store_true")
+    sb_open.set_defaults(func=cmd_sandbox)
 
     u = sub.add_parser("ui", help="Always-on-top JARVIS HUD (needs pip install -e '.[desktop]')")
     u.set_defaults(func=cmd_ui)

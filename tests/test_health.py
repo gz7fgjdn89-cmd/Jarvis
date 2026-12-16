@@ -23,6 +23,9 @@ def test_blueprint_config_files_exist():
     assert (root / "config" / "permissions.yaml").is_file()
     assert (root / "main.py").is_file()
     assert (root / "sandbox_vm").is_dir()
+    assert (root / "sandbox_vm" / "Dockerfile").is_file()
+    assert (root / "sandbox_vm" / "docker-compose.yml").is_file()
+    assert (root / "sandbox_vm" / "start.sh").is_file()
     assert (root / "scripts" / "windows" / "check-local-inference.ps1").is_file()
 
 
@@ -98,10 +101,21 @@ def test_local_success_short_circuits_grok(monkeypatch):
 def test_stubs_are_honest():
     # Phase 2: web_search is live (may hit network); empty query stays not-ok offline.
     assert WebSearchTool().search("").ok is False
-    assert VmController().screenshot().ok is False
+    # Phase 3: VmController is live but refuses work without a running Docker sandbox.
+    assert VmController(which=lambda _n: None).screenshot().ok is False
     assert Model3DWorker().generate("a cube").ok is False
     assert VramManager().unload().ok is True
     assert SelfEvolve().propose_fix("boom").ok is False
+
+
+def test_sandbox_permissions_shape():
+    path = repo_root() / "config" / "permissions.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    sb = data["sandbox_vm"]
+    assert sb["hijack_host_desktop"] is False
+    assert sb["container_name"] == "jarvis-sandbox"
+    assert "6080" in sb["novnc_url"]
+    assert sb["display"] == ":99"
 
 
 def test_web_search_config_present():

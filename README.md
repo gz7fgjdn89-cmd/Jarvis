@@ -45,7 +45,8 @@ jarvis update --check-only
 - Always-on-top cyan HUD; day-to-day chat → **BrainOrchestrator** (local Qwen2.5-7B / web search / Grok). Chip: `Thinking…` / `Searching…` / `Talking to Grok…` / `Analyzing…` / update chips.
 - Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
 - Ask **what's on screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
-- Ask **type "…" in chrome** / **focus …** / **click …** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`). Prefer sandbox VM later (Phase 3).
+- Ask **type "…" in sandbox** / **start sandbox** → Phase 3 sandboxed VM (`docs/sandbox-vm.md`); watch at `http://127.0.0.1:6080/vnc.html`.
+- Ask **type "…" in chrome** / **focus …** / **click …** (no sandbox keyword) → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`).
 - **TTS:** British neural `en-GB-OliverNeural` via `edge-tts` (network; short spoken lines); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 
@@ -67,9 +68,13 @@ jarvis brain "hello"
 jarvis search "AMD RX 5700 Vulkan"
 jarvis brain "search for latest AMD Vulkan drivers"
 # Optional: cd deploy\searxng && docker compose up -d
+# Phase 3 sandbox (Docker Desktop + WSL2):
+cd sandbox_vm
+docker compose up -d --build
+jarvis sandbox status
 ```
 
-Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/core/orchestrator.py`, `src/jarvis/tools/web_search.py`, `deploy/searxng/`, `sandbox_vm/` placeholder, `tests/test_health.py`, `main.py`.
+Blueprint layout: `config/models.yaml`, `config/permissions.yaml`, `src/jarvis/core/orchestrator.py`, `src/jarvis/tools/web_search.py`, `src/jarvis/tools/vm_controller.py`, `deploy/searxng/`, `sandbox_vm/`, `tests/test_health.py`, `main.py`.
 
 ## Layout
 
