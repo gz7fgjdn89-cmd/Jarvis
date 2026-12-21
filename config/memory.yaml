@@ -1,0 +1,8 @@
+# Lasting local memory — durable facts only (not chat transcripts).
+# Windows store: %LOCALAPPDATA%\Jarvis\memory.json
+# Override with env JARVIS_DATA_DIR. Secrets / keys / passwords are refused.
+
+enabled: true
+max_inject: 8
+max_memories: 200
+max_text: 400

@@ -22,4 +22,8 @@ Sandbox desktop path (Phase 3 — preferred for GUI):
   Watch: http://127.0.0.1:6080/vnc.html — host mouse never hijacked
 ```
 
+Lasting memory (local facts, not transcripts):
+  HUD/CLI turn → MemoryStore.relevant → inject into BrainOrchestrator prompt
+  Windows file: %LOCALAPPDATA%\Jarvis\memory.json  (see docs/memory.md)
+
 See plan: project store `plans/jarvis-feasibility.plan.md`. Docs: `docs/sandbox-vm.md`.

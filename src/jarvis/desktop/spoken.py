@@ -34,6 +34,7 @@ _STATUS_CUES: dict[str, str] = {
     "Updating…": "Updating.",
     "Checking updates…": "Checking for updates.",
     "Confirm action": "Confirm when ready.",
+    "Memory…": "Memory updated.",
 }
 
 _META_LINE = re.compile(

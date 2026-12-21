@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from jarvis.config import load_yaml, repo_root
+from jarvis.core.memory import (
+    MemoryStore,
+    build_memory_store,
+    looks_like_memory_command,
+)
 from jarvis.routing.vision_http import http_get_json, http_json
 from jarvis.tools.web_search import (
     WebSearchTool,
@@ -19,8 +24,10 @@ from jarvis.tools.web_search import (
 
 log = logging.getLogger(__name__)
 
-Intent = Literal["simple_chat", "complex_code", "deep_reasoning", "web_search", "unknown"]
-Lane = Literal["local", "grok", "error"]
+Intent = Literal[
+    "simple_chat", "complex_code", "deep_reasoning", "web_search", "memory", "unknown"
+]
+Lane = Literal["local", "grok", "error", "memory"]
 
 # Strong web-search phrasing (HUD MIC/text + CLI). Keyword counting alone misses
 # "search up … on the web" because hints listed "search for" / "search the web".
@@ -91,6 +98,7 @@ class BrainOrchestrator:
         *,
         config_dir: Path | None = None,
         web_search: WebSearchTool | None = None,
+        memory: MemoryStore | None = None,
     ) -> None:
         self.cfg = models_cfg if models_cfg is not None else load_models_config(config_dir)
         self.dispatcher = dict(self.cfg.get("dispatcher") or {})
@@ -106,6 +114,7 @@ class BrainOrchestrator:
             for key, value in disk.items():
                 search_cfg.setdefault(key, value)
         self.web_search = web_search or WebSearchTool(search_cfg, config_dir=config_dir)
+        self.memory = memory if memory is not None else build_memory_store(config_dir=config_dir)
 
     @staticmethod
     def looks_like_web_search(message: str) -> bool:
@@ -164,23 +173,70 @@ class BrainOrchestrator:
         return "simple_chat"
 
     def chat(self, message: str, *, force_intent: Intent | None = None) -> ChatTurn:
+        memory_turn = self._maybe_memory_command(message)
+        if memory_turn is not None:
+            return memory_turn
+
         intent = force_intent or self.classify_intent(message)
         if intent == "web_search":
-            return self._chat_with_web(message)
-        if intent in self.force_grok:
-            return self._chat_grok(message, intent=intent, reason=f"intent={intent}")
-
-        local = self._chat_local(message, intent=intent)
-        if local.ok:
-            return local
-
-        if self.grok_cfg.get("fallback_on_local_failure", True):
-            return self._chat_grok(
-                message,
+            turn = self._chat_with_web(message)
+        elif intent in self.force_grok:
+            turn = self._chat_grok(
+                self._with_memory_context(message),
                 intent=intent,
-                reason=f"local failed: {local.reason}",
+                reason=f"intent={intent}",
             )
-        return local
+        else:
+            local = self._chat_local(self._with_memory_context(message), intent=intent)
+            if local.ok:
+                turn = local
+            elif self.grok_cfg.get("fallback_on_local_failure", True):
+                turn = self._chat_grok(
+                    self._with_memory_context(message),
+                    intent=intent,
+                    reason=f"local failed: {local.reason}",
+                )
+            else:
+                turn = local
+
+        self._ingest_durable_facts(message)
+        return turn
+
+    def _maybe_memory_command(self, message: str) -> ChatTurn | None:
+        if not looks_like_memory_command(message):
+            return None
+        result = self.memory.handle_command(message)
+        if result is None:
+            return None
+        return ChatTurn(
+            intent="memory",
+            lane="memory",
+            engine="memory",
+            model="local-store",
+            text=result.message,
+            ok=result.ok,
+            reason="memory command",
+        )
+
+    def _with_memory_context(self, message: str) -> str:
+        if not self.memory.enabled:
+            return message
+        try:
+            block = self.memory.format_context(message)
+        except Exception as exc:
+            log.warning("memory retrieve failed: %s", exc)
+            return message
+        if not block:
+            return message
+        return f"{block}\n\nUser message:\n{message}"
+
+    def _ingest_durable_facts(self, message: str) -> None:
+        if not self.memory.enabled:
+            return
+        try:
+            self.memory.ingest_user_message(message)
+        except Exception as exc:
+            log.warning("memory ingest failed: %s", exc)
 
     def _chat_with_web(self, message: str) -> ChatTurn:
         query = extract_search_query(message)
@@ -205,7 +261,7 @@ class BrainOrchestrator:
             f"User question: {message}\n\n"
             "Answer using the live search results above. Be concise."
         )
-        local = self._chat_local(augmented, intent="web_search")
+        local = self._chat_local(self._with_memory_context(augmented), intent="web_search")
         if local.ok:
             return ChatTurn(
                 intent="web_search",

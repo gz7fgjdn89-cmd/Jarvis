@@ -441,6 +441,36 @@ class JarvisBridge:
         """Cheap bridge health check for the HUD (proves js_api is live)."""
         return {"ok": True, "status": self.status.text, "collapsed": self.collapsed}
 
+    def _memory_store(self) -> Any:
+        """Use the brain's store when present; otherwise the default on-disk store."""
+        brain = self._brain
+        store = getattr(brain, "memory", None) if brain is not None else None
+        if store is not None:
+            return store
+        from jarvis.core.memory import build_memory_store
+
+        return build_memory_store()
+
+    def list_memories(self) -> dict[str, Any]:
+        """HUD helper: lasting facts currently stored on this PC."""
+        store = self._memory_store()
+        records = store.list_memories()
+        return {
+            "ok": True,
+            "count": len(records),
+            "memories": [r.as_dict() for r in records],
+            "text": store.format_list(records),
+        }
+
+    def forget_memory(self, query: str) -> dict[str, Any]:
+        """HUD helper: drop one lasting memory by id or matching words."""
+        result = self._memory_store().forget(query or "")
+        return {
+            "ok": result.ok,
+            "message": result.message,
+            "memories": [r.as_dict() for r in result.records],
+        }
+
     def _js_eval_loop(self) -> None:
         """Single worker: serialize evaluate_js (unbounded threads → WebView2 COM crash)."""
         while True:
@@ -652,6 +682,8 @@ class JarvisBridge:
             return "Searching…"
         if intent in ("complex_code", "deep_reasoning"):
             return "Talking to Grok…"
+        if intent == "memory":
+            return "Memory…"
         return "Thinking…"
 
     def _run_brain_turn(self, user_text: str) -> dict[str, Any]:
@@ -661,7 +693,12 @@ class JarvisBridge:
         on the WebView2 js_api thread — local Ollama/LM Studio can block for minutes.
         """
         orch = self._orchestrator()
-        intent = orch.classify_intent(user_text)
+        from jarvis.core.memory import looks_like_memory_command
+
+        if looks_like_memory_command(user_text):
+            intent = "memory"
+        else:
+            intent = orch.classify_intent(user_text)
         self.status.set(self._status_for_intent(intent))
         turn = orch.chat(user_text)
         if turn.lane == "grok" and intent not in ("complex_code", "deep_reasoning"):
