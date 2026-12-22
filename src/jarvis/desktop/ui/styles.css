@@ -123,6 +123,73 @@ body.chip-mode #app-chip {
   font-size: 13px;
   color: var(--muted);
   letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.task-progress {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid rgba(61, 224, 255, 0.4);
+  background: rgba(8, 36, 52, 0.92);
+  color: var(--cyan);
+  font-family: var(--font-body);
+  cursor: pointer;
+}
+
+.task-progress[hidden],
+.task-detail[hidden] {
+  display: none;
+}
+
+.task-progress-chip {
+  font-family: var(--font-display);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+
+.task-progress-hint {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.task-detail {
+  padding: 8px 10px;
+  border: 1px solid rgba(61, 224, 255, 0.28);
+  background: rgba(4, 20, 32, 0.94);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.task-detail p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.task-k {
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  margin-right: 6px;
+}
+
+.task-detail ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.task-detail li {
+  margin: 0 0 2px;
 }
 
 .icon-btn {

@@ -70,6 +70,11 @@ def test_boot_overlay_markup_and_guards():
     assert "bootOverlay.style.display" in js or 'display = "none"' in js
     assert "Analyzing…" in js
     assert 'id="desktop-confirm"' in html
+    assert 'id="task-progress"' in html
+    assert 'id="task-detail"' in html
+    assert "get_task_progress" in js
+    assert "isTaskStatusAsk" in js
+    assert "jarvisOnTaskProgress" in js
     assert "showDesktopConfirm" in js
     assert "confirm_desktop_action" in js
     assert "force-interactive" in app_py or "_force_interactive" in app_py

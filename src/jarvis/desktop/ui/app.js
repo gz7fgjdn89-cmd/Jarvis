@@ -17,6 +17,13 @@ const desktopConfirmMsg = document.getElementById("desktop-confirm-msg");
 const btnDesktopCancel = document.getElementById("btn-desktop-cancel");
 const btnDesktopYes = document.getElementById("btn-desktop-yes");
 const chip = document.getElementById("app-chip");
+const taskProgressEl = document.getElementById("task-progress");
+const taskProgressChip = document.getElementById("task-progress-chip");
+const taskDetailEl = document.getElementById("task-detail");
+const taskGoalEl = document.getElementById("task-goal");
+const taskStepEl = document.getElementById("task-step");
+const taskDoingEl = document.getElementById("task-doing");
+const taskActionsEl = document.getElementById("task-actions");
 
 let bridgeReady = false;
 let turnBusy = false;
@@ -42,6 +49,9 @@ const BOOT_MAX_MS = 5000;
 let lastSendAt = 0;
 let lastUpdateAt = 0;
 let lastMicAt = 0;
+let taskDetailOpen = false;
+let lastTaskProgress = null;
+let taskPollTimer = null;
 
 // Chip status → brief spoken confirmations (doer cues; full text stays in chat).
 const STATUS_SPEAK_CUES = {
@@ -50,6 +60,8 @@ const STATUS_SPEAK_CUES = {
   "Talking to Grok…": "Outsourcing.",
   "On sandbox…": "Using my desktop.",
   "Starting sandbox…": "Starting my desktop.",
+  "Working…": "Still working.",
+  "Task done": "That task is finished.",
   "Typing…": "Typing.",
   "Acting…": "Acting.",
   "Listening…": "Listening.",
@@ -199,8 +211,120 @@ function setStatus(text) {
 }
 
 function setTurnControlsDisabled(disabled) {
-  btnSend.disabled = disabled;
+  // Keep SEND usable during a long task so "how's it going" can be asked.
+  btnSend.disabled = updateBusy ? true : disabled && !turnBusy;
   btnMic.disabled = disabled || updateBusy;
+}
+
+function isTaskStatusAsk(text) {
+  const t = String(text || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[.?!]+$/g, "");
+  if (!t) return false;
+  if (/\b(sandbox|vm|docker|container)\b/.test(t) && t.indexOf("status") >= 0) {
+    return false;
+  }
+  return (
+    /^(please\s+)?how('s|s| is| are)\s+(it|that|this|things)\s+going$/.test(t) ||
+    /^(please\s+)?how('s|s| is)\s+(the\s+)?(task|research|work|progress)\s+going$/.test(t) ||
+    /^(please\s+)?how('s|s| is)\s+progress$/.test(t) ||
+    /^(please\s+)?what('re| are)\s+you\s+(working\s+on|doing)$/.test(t) ||
+    /^(please\s+)?what('s| is)\s+(the\s+)?(current\s+)?(task|status|progress)$/.test(t) ||
+    /^(please\s+)?what('s| is)\s+going\s+on$/.test(t) ||
+    /^(please\s+)?current\s+(task|progress|status)$/.test(t) ||
+    /^(please\s+)?task\s+(status|progress)$/.test(t) ||
+    /^(please\s+)?show\s+(me\s+)?(the\s+)?(task\s+)?progress$/.test(t) ||
+    /^(please\s+)?are\s+you\s+still\s+(working|busy|on\s+it)$/.test(t) ||
+    /^(please\s+)?where\s+are\s+(you|we)\s+(at|up\s+to)$/.test(t) ||
+    /^(please\s+)?progress(\s+report)?$/.test(t) ||
+    /^(please\s+)?status$/.test(t)
+  );
+}
+
+function applyTaskProgress(snap) {
+  lastTaskProgress = snap || null;
+  const active = !!(snap && (snap.active || snap.status === "running"));
+  if (taskProgressEl) taskProgressEl.hidden = !active && !taskDetailOpen;
+  if (!snap || (!active && !snap.goal)) {
+    if (taskDetailEl && !taskDetailOpen) taskDetailEl.hidden = true;
+    return;
+  }
+  if (taskProgressChip) {
+    taskProgressChip.textContent = snap.status_line || snap.chip || "Working…";
+  }
+  if (taskGoalEl) taskGoalEl.textContent = snap.goal || "—";
+  if (taskStepEl) {
+    let step = snap.current_step || "—";
+    if (snap.step_budget > 0 && snap.step_index > 0) {
+      step = snap.step_index + "/" + snap.step_budget + " — " + step;
+    }
+    taskStepEl.textContent = step;
+  }
+  if (taskDoingEl) taskDoingEl.textContent = snap.doing || "—";
+  if (taskActionsEl) {
+    taskActionsEl.innerHTML = "";
+    const actions = Array.isArray(snap.recent_actions) ? snap.recent_actions : [];
+    if (!actions.length) {
+      const li = document.createElement("li");
+      li.textContent = "No actions yet.";
+      taskActionsEl.appendChild(li);
+    } else {
+      actions.slice(-8).forEach((item) => {
+        const li = document.createElement("li");
+        li.textContent = String(item);
+        taskActionsEl.appendChild(li);
+      });
+    }
+  }
+  if (taskDetailEl) taskDetailEl.hidden = !taskDetailOpen;
+  if (active && snap.status_line) setStatus(snap.status_line);
+}
+
+function toggleTaskDetail() {
+  taskDetailOpen = !taskDetailOpen;
+  if (taskDetailEl) taskDetailEl.hidden = !taskDetailOpen;
+  if (taskProgressEl && (taskDetailOpen || (lastTaskProgress && lastTaskProgress.active))) {
+    taskProgressEl.hidden = false;
+  }
+}
+
+async function refreshTaskProgress() {
+  const bridge = api();
+  if (!bridge || typeof bridge.get_task_progress !== "function") return null;
+  try {
+    const snap = await bridge.get_task_progress();
+    applyTaskProgress(snap);
+    return snap;
+  } catch (err) {
+    return null;
+  }
+}
+
+function startTaskPoll() {
+  if (taskPollTimer) return;
+  taskPollTimer = setInterval(() => {
+    refreshTaskProgress();
+  }, 800);
+}
+
+function stopTaskPoll() {
+  if (taskPollTimer) {
+    clearInterval(taskPollTimer);
+    taskPollTimer = null;
+  }
+}
+
+async function answerTaskStatus(text) {
+  if (text) addMessage("user", text);
+  const snap = (await refreshTaskProgress()) || lastTaskProgress;
+  const reply =
+    (snap && snap.reply) ||
+    "I'm idle. No sandbox or goal task is in progress.";
+  addMessage("jarvis", reply);
+  if (snap && snap.active) {
+    setStatus(snap.status_line || snap.chip || "Working…");
+  }
 }
 
 function setUpdateDisabled(disabled) {
@@ -227,6 +351,7 @@ function maybeSpeakStatusCue(status) {
   const t = status || "";
   let cue = STATUS_SPEAK_CUES[t] || "";
   if (!cue && t.indexOf("Watching") === 0) cue = "Watching.";
+  if (!cue && t.indexOf("Working") === 0) cue = "Still working.";
   if (!cue) return;
   // One cue per status value per turn — avoid repeat pushes.
   if (cue === statusCueAnnounced) return;
@@ -375,11 +500,13 @@ function clearTurnUnlockTimer() {
 
 function finishTurn(result) {
   clearTurnUnlockTimer();
+  stopTaskPoll();
   const queued = pendingTurnText;
   pendingTurnText = null;
   turnBusy = false;
   analyzingAnnounced = false;
   setTurnControlsDisabled(updateBusy);
+  refreshTaskProgress();
   if (result) {
     if (result.status) setStatus(result.status);
     if (result.needs_confirm && result.desktop_action) {
@@ -454,7 +581,29 @@ window.jarvisBridgeReady = function jarvisBridgeReady() {
 };
 
 window.jarvisOnTurn = function jarvisOnTurn(result) {
+  if (result && result.overlay) {
+    if (result.reply) addMessage("jarvis", result.reply);
+    if (result.task) applyTaskProgress(result.task);
+    if (result.status) setStatus(result.status);
+    return;
+  }
   finishTurn(result);
+};
+
+window.jarvisOnTaskProgress = function jarvisOnTaskProgress(snap) {
+  applyTaskProgress(snap);
+  if (turnBusy) {
+    clearTurnUnlockTimer();
+    turnUnlockTimer = setTimeout(() => {
+      if (turnBusy) {
+        finishTurn({
+          ok: false,
+          reply: "Timed out waiting for Jarvis — try again.",
+          status: "Idle",
+        });
+      }
+    }, 180000);
+  }
 };
 
 window.jarvisOnListen = function jarvisOnListen(result) {
@@ -567,6 +716,11 @@ async function sendTurn(text, opts) {
     addMessage("jarvis", "Update in progress — your message will run after it finishes.");
     return;
   }
+  // Status asks read the live task store and never start a new goal.
+  if (isTaskStatusAsk(text)) {
+    await answerTaskStatus(text);
+    return;
+  }
   if (turnBusy) {
     pendingTurnText = text || "";
     return;
@@ -576,12 +730,14 @@ async function sendTurn(text, opts) {
   if (text && !fromQueue) addMessage("user", text);
   if (text && fromQueue) addMessage("user", text);
   setTurnControlsDisabled(true);
+  startTaskPoll();
   // Bridge pushes Thinking… / Searching… / Analyzing… via status callbacks.
   setStatus(text ? "Thinking…" : "Watching…");
   try {
     // Sync run_smoke_turn blocks WebView2 for the whole Ollama/VLM call — never use it.
     if (typeof bridge.run_smoke_turn_async !== "function") {
       turnBusy = false;
+      stopTaskPoll();
       setTurnControlsDisabled(updateBusy);
       setStatus("Idle");
       addMessage(
@@ -593,6 +749,7 @@ async function sendTurn(text, opts) {
     const accepted = await bridge.run_smoke_turn_async(text || "");
     if (accepted && accepted.accepted === false) {
       turnBusy = false;
+      stopTaskPoll();
       setTurnControlsDisabled(updateBusy);
       setStatus("Idle");
       addMessage("jarvis", (accepted && accepted.message) || "Busy — try again.");
@@ -610,6 +767,7 @@ async function sendTurn(text, opts) {
     }, 180000);
   } catch (err) {
     turnBusy = false;
+    stopTaskPoll();
     setTurnControlsDisabled(updateBusy);
     setStatus("Idle");
     addMessage("jarvis", `Error: ${err}`);
@@ -816,6 +974,24 @@ if (btnDesktopYes) {
   });
 }
 
+if (taskProgressEl) {
+  taskProgressEl.addEventListener("click", (ev) => {
+    try {
+      ev.preventDefault();
+    } catch (e) {
+      /* ignore */
+    }
+    toggleTaskDetail();
+  });
+}
+if (statusLine) {
+  statusLine.addEventListener("click", () => {
+    if (lastTaskProgress && (lastTaskProgress.active || lastTaskProgress.goal)) {
+      toggleTaskDetail();
+    }
+  });
+}
+
 async function bootHud() {
   if (bootStarted) return;
   bootStarted = true;
@@ -837,6 +1013,8 @@ async function bootHud() {
   } catch (err) {
     setStatus("Idle");
   }
+  await refreshTaskProgress();
+  if (lastTaskProgress && lastTaskProgress.active) startTaskPoll();
   await loadSpeechPrefs();
   addMessage(
     "jarvis",

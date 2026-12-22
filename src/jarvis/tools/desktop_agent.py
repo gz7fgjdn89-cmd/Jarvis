@@ -21,6 +21,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from jarvis.config import load_configs, load_yaml, repo_root
+from jarvis.core.task_progress import (
+    TaskStore,
+    get_task_store,
+    looks_like_task_status_ask,
+)
 from jarvis.core.types import ContextPacket
 from jarvis.desktop.intent import parse_desktop_intent
 from jarvis.tools.sandbox_route import extract_http_url, sandbox_unavailable_prompt
@@ -117,12 +122,14 @@ class DesktopAgent:
         chat: ChatFn | None = None,
         max_steps: int | None = None,
         auto_start: bool | None = None,
+        progress: TaskStore | None = None,
     ) -> None:
         self.cfg = dict(config) if config is not None else load_agent_config()
         self.vm = vm or VmController(self.cfg)
         self.see = see
         self.plan = plan
         self.chat = chat
+        self.progress = progress
         self.max_steps = int(
             max_steps
             if max_steps is not None
@@ -148,6 +155,30 @@ class DesktopAgent:
         self._read_urls: list[str] = []
         self.research_result_pages = int(self.cfg.get("research_result_pages") or 3)
 
+    def _store(self) -> TaskStore:
+        return self.progress if self.progress is not None else get_task_store()
+
+    def _note(
+        self,
+        *,
+        doing: str,
+        current_step: str = "",
+        action: str | None = None,
+        step_index: int | None = None,
+        step_budget: int | None = None,
+    ) -> None:
+        try:
+            self._store().update(
+                doing=doing,
+                current_step=current_step or doing,
+                action=action,
+                step_index=step_index,
+                step_budget=step_budget,
+                novnc_url=self.watch_url,
+            )
+        except Exception as exc:  # noqa: BLE001 — progress must never crash the loop
+            log.debug("task progress update skipped: %s", exc)
+
     def run(self, task: str, *, goal: bool | None = None) -> DesktopAgentResult:
         """Execute ``task`` on the sandboxed desktop and report back."""
         text = (task or "").strip()
@@ -159,10 +190,58 @@ class DesktopAgent:
                 novnc_url=self.watch_url,
             )
 
+        if looks_like_task_status_ask(text):
+            snap = self._store().snapshot()
+            return DesktopAgentResult(
+                ok=True,
+                text=snap.format_reply(),
+                reason="task status",
+                novnc_url=snap.novnc_url or self.watch_url,
+                steps=list(snap.recent_actions),
+                goal=False,
+            )
+
         control = parse_sandbox_command(text)
         if control in {"start", "stop", "status"}:
             return self._run_control(control)
 
+        store = self._store()
+        live = store.snapshot()
+        if live.is_active:
+            return DesktopAgentResult(
+                ok=True,
+                text=live.format_busy_reply(),
+                reason="task already running",
+                novnc_url=live.novnc_url or self.watch_url,
+                steps=list(live.recent_actions),
+                goal=True,
+            )
+
+        budget = self.goal_max_steps if goal is not False else max(1, self.max_steps)
+        store.start(
+            text,
+            lane="sandbox",
+            novnc_url=self.watch_url,
+            step_budget=budget,
+            doing="Preparing the sandboxed desktop",
+            current_step="Starting",
+        )
+        try:
+            result = self._run_started(text, goal=goal)
+        except Exception as exc:  # noqa: BLE001
+            store.finish(ok=False, result_preview=str(exc), doing="Task failed")
+            raise
+        preview = (result.text or "").strip().split("\n", 1)[0]
+        store.finish(
+            ok=result.ok,
+            result_preview=preview,
+            doing="Finished" if result.ok else "Stopped",
+            current_step="Finished" if result.ok else "Stopped",
+        )
+        return result
+
+    def _run_started(self, text: str, *, goal: bool | None = None) -> DesktopAgentResult:
+        self._note(doing="Checking the sandboxed desktop", current_step="Starting sandbox")
         ready = self._ensure()
         if not ready.ok:
             return DesktopAgentResult(
@@ -176,6 +255,11 @@ class DesktopAgent:
         steps: list[str] = []
         if started:
             steps.append("auto-started sandbox")
+            self._note(
+                doing="Sandbox started",
+                current_step="Sandbox ready",
+                action="auto-started sandbox",
+            )
 
         self._last_url = ""
         self._page_notes = []
@@ -186,6 +270,13 @@ class DesktopAgent:
         direct = None if goal is True else self._try_direct(text)
         if direct is not None:
             steps.append(direct.message)
+            self._note(
+                doing=direct.message or "Running a sandbox action",
+                current_step=direct.message or "Sandbox action",
+                action=direct.message,
+                step_index=1,
+                step_budget=1,
+            )
             shot = direct if direct.path else self._screenshot()
             vision = self._see(shot.path if shot.ok else None)
             report = self._compose_report(
@@ -217,13 +308,25 @@ class DesktopAgent:
         started: bool,
     ) -> DesktopAgentResult:
         """Invent steps until the goal is done or the budget is spent."""
+        self._note(
+            doing="Looking at the sandbox screen",
+            current_step="Observing",
+            step_index=0,
+            step_budget=max(1, self.goal_max_steps),
+        )
         last_shot = self._screenshot()
         vision = self._observe(last_shot)
         history: list[str] = []
         acted = False
         done_report = ""
         budget = max(1, self.goal_max_steps)
-        for _ in range(budget):
+        for step_i in range(budget):
+            self._note(
+                doing="Planning the next sandbox step",
+                current_step=f"Planning step {step_i + 1}",
+                step_index=step_i + 1,
+                step_budget=budget,
+            )
             action = self._plan(task, vision, history)
             name = str((action or {}).get("action") or "").strip().lower()
             planner_stopped = (not action) or name in {"", "done", "stop", "report"}
@@ -239,9 +342,23 @@ class DesktopAgent:
                 if done_report:
                     history.append(done_report)
                 break
+            doing = _describe_action(action)
+            self._note(
+                doing=doing,
+                current_step=doing,
+                step_index=step_i + 1,
+                step_budget=budget,
+            )
             result = self._execute(action)
             history.append(result.message)
             steps.append(result.message)
+            self._note(
+                doing=result.message or doing,
+                current_step=doing,
+                action=result.message,
+                step_index=step_i + 1,
+                step_budget=budget,
+            )
             acted = acted or result.ok
             self._remember_page(result)
             if name in {
@@ -264,6 +381,12 @@ class DesktopAgent:
                 "I opened the sandboxed desktop and captured the screen. "
                 "Local planning was limited, so watch noVNC if you need to steer."
             )
+        self._note(
+            doing="Writing the report from what I read",
+            current_step="Reporting",
+            step_index=budget,
+            step_budget=budget,
+        )
         synth = self._synthesize(task, history, vision)
         if synth:
             extra = synth
@@ -739,6 +862,33 @@ class DesktopAgent:
             lines.append(f"Screenshot: {shot.path}")
         lines.append(f"Watch: {self.watch_url}")
         return "\n".join(lines)
+
+
+def _describe_action(action: dict[str, Any] | None) -> str:
+    data = action or {}
+    name = str(data.get("action") or "working").strip().lower() or "working"
+    if name == "search":
+        query = str(data.get("query") or data.get("text") or "").strip()
+        return f"Searching for {query}" if query else "Searching"
+    if name in {"open_browser", "browse", "open", "navigate", "open_result"}:
+        url = str(data.get("url") or "").strip()
+        return f"Opening {url}" if url else "Opening a page"
+    if name in {"read_page", "read"}:
+        return "Reading the current page"
+    if name == "click":
+        return f"Clicking at {data.get('x')}, {data.get('y')}"
+    if name == "type":
+        text = str(data.get("text") or "").strip()
+        return f"Typing {text!r}" if text else "Typing"
+    if name == "key":
+        return f"Pressing {data.get('key') or 'a key'}"
+    if name == "scroll":
+        return f"Scrolling {data.get('direction') or 'down'}"
+    if name == "wait":
+        return "Waiting for the page"
+    if name == "screenshot":
+        return "Capturing the sandbox screen"
+    return f"Running {name}"
 
 
 def _task_url(task: str) -> str | None:

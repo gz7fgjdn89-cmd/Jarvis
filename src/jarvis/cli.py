@@ -203,6 +203,9 @@ def _run_desktop_in_sandbox(args: argparse.Namespace) -> int:
             turn = orch._chat_local(prompt, intent="desktop")
             return turn.text if turn.ok else ""
 
+        from jarvis.core.task_progress import attach_cli_progress_printer
+
+        attach_cli_progress_printer()
         agent = DesktopAgent(vm=vm, chat=_chat)
         # jarvis desktop forces the sandbox lane; the agent invents steps for goals.
         outcome = agent.run(phrase, goal=None)
@@ -382,10 +385,26 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_task(args: argparse.Namespace) -> int:
+    """Print the persisted sandbox/goal task status."""
+    from jarvis.core.task_progress import get_task_store
+
+    snap = get_task_store().snapshot()
+    if getattr(args, "json", False):
+        import json
+
+        print(json.dumps(snap.as_dict(), indent=2))
+    else:
+        print(snap.format_reply())
+    return 0
+
+
 def cmd_brain(args: argparse.Namespace) -> int:
     """Blueprint Phase 1–2 chat through BrainOrchestrator (local Qwen / web / Grok)."""
     from jarvis.core.orchestrator import BrainOrchestrator
+    from jarvis.core.task_progress import attach_cli_progress_printer
 
+    attach_cli_progress_printer()
     orch = BrainOrchestrator()
     turn = orch.chat(args.message, force_intent=args.intent)
     print(f"intent={turn.intent} lane={turn.lane} engine={turn.engine} model={turn.model}")
@@ -453,6 +472,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force intent (otherwise heuristic from config/models.yaml)",
     )
     br.set_defaults(func=cmd_brain)
+
+    tk = sub.add_parser(
+        "task",
+        help="Show the current (or last) sandbox/goal task: step, doing, recent actions",
+    )
+    tk.add_argument("--json", action="store_true", help="Machine-readable output")
+    tk.set_defaults(func=cmd_task)
 
     mem = sub.add_parser(
         "memory",

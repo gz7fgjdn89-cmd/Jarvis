@@ -28,6 +28,9 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_chat(args: argparse.Namespace) -> int:
     from jarvis.core.orchestrator import BrainOrchestrator
 
+    from jarvis.core.task_progress import attach_cli_progress_printer
+
+    attach_cli_progress_printer()
     orch = BrainOrchestrator()
     force = args.intent
     turn = orch.chat(args.message, force_intent=force)

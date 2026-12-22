@@ -45,6 +45,7 @@ jarvis update --check-only
 - Always-on-top cyan HUD; day-to-day chat → **BrainOrchestrator** (local Qwen2.5-7B / web search / Grok). Chip: `Thinking…` / `Searching…` / `Talking to Grok…` / `Analyzing…` / update chips.
 - Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
 - Ask **remember that …** / **list memories** / **forget …** → lasting local memory (see `docs/memory.md`). CLI: `jarvis memory list`.
+- Long sandbox/goal tasks show live **Working** progress in the HUD (tap Details). Ask **how's it going** / **what are you working on**, or run `jarvis task`.
 - Ask **what's on my screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
 - Local Qwen decides sandbox use. Ask **open chrome** / **browse to …** / **research marketing strategies** → sandboxed desktop agent invents the steps (no “in sandbox” required); watch at `http://127.0.0.1:6080/vnc.html`. Auto-starts Docker if the sandbox is down.
 - Ask **type "…" on my windows desktop** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`).
