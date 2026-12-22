@@ -275,11 +275,17 @@ def test_unwrap_ddg_redirect_and_html_search_url():
     assert readable_fetch_url(js).startswith("https://html.duckduckgo.com/html/?")
     assert "ESP32-S3" in search_results_url("ESP32-S3")
     assert "html.duckduckgo.com" in search_results_url("ESP32-S3")
+    from jarvis.tools.vm_controller import is_search_engine_url
+
+    assert is_search_engine_url("https://html.duckduckgo.com/html/?q=ESP-32-S3")
 
 
 def test_navigate_uses_sandbox_keyboard(tmp_path: Path):
     runner = _FakeRunner(
         [
+            _proc("true\n"),  # dismiss status inspect
+            _proc(""),  # dismiss xdpyinfo
+            _proc(""),  # dismiss xdotool
             _proc("true\n"),  # focus status inspect
             _proc(""),  # focus xdpyinfo
             _proc(""),  # focus xdotool
@@ -311,13 +317,35 @@ def test_navigate_uses_sandbox_keyboard(tmp_path: Path):
     assert "pyautogui" not in flat
 
 
-def test_fetch_page_text_reads_html_ddg_inside_container(tmp_path: Path):
+def test_fetch_page_text_skips_challenged_ddg_html(tmp_path: Path):
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),
+            _proc(""),
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.fetch_page_text("https://html.duckduckgo.com/html/?q=ESP-32-S3")
+    assert result.ok is False
+    assert result.meta.get("skipped_search_page") is True
+    assert "challenge" in result.message.lower() or "web_search" in result.message
+    flat = " ".join(" ".join(c) for c in runner.calls)
+    assert "python3" not in flat
+    assert result.meta["hijack_host_desktop"] is False
+
+
+def test_fetch_page_text_reads_result_url_inside_container(tmp_path: Path):
     stdout = (
         "LINKS:\n"
         "https://www.espressif.com/en/products/socs/esp32-s3/\n"
-        "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445\n"
         "TEXT:\n"
-        "ESP32-S3 product page and DigiKey listing.\n"
+        "ESP32-S3 product page.\n"
     )
     runner = _FakeRunner(
         [
@@ -333,16 +361,69 @@ def test_fetch_page_text_reads_html_ddg_inside_container(tmp_path: Path):
         which=lambda _n: "docker",
         start_settle_sec=0,
     )
-    result = vm.fetch_page_text("https://duckduckgo.com/?q=ESP32-S3")
+    result = vm.fetch_page_text("https://www.espressif.com/en/products/socs/esp32-s3/")
     assert result.ok is True
-    assert "https://www.espressif.com/en/products/socs/esp32-s3/" in result.meta["links"]
-    assert "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445" in result.meta["links"]
     exec_call = runner.calls[-1]
     joined = " ".join(exec_call)
-    assert "html.duckduckgo.com" in joined
+    assert "espressif.com" in joined
+    assert "html.duckduckgo.com" not in joined
     assert "JarvisSandbox" not in joined
     assert "Chrome/122" in joined
     assert result.meta["hijack_host_desktop"] is False
+
+
+def test_dismiss_browser_dialogs_uses_sandbox_xdotool(tmp_path: Path):
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),
+            _proc(""),
+            _proc(""),
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.dismiss_browser_dialogs()
+    assert result.ok is True
+    assert result.meta["hijack_host_desktop"] is False
+    flat = " ".join(" ".join(c) for c in runner.calls)
+    assert "xdotool" in flat
+    assert "Restore pages" in flat
+    assert "Escape" in flat
+    assert "windowclose" in flat
+    assert "pyautogui" not in flat
+
+
+def test_open_browser_dismisses_dialogs_and_hides_restore_bubble(tmp_path: Path):
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),  # open status inspect
+            _proc(""),  # open xdpyinfo
+            _proc("true\n"),  # dismiss status inspect
+            _proc(""),  # dismiss xdpyinfo
+            _proc(""),  # dismiss xdotool
+            _proc(""),  # chromium launch
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.open_browser("https://www.espressif.com/en/products/socs/esp32-s3/")
+    assert result.ok is True
+    flat = " ".join(" ".join(c) for c in runner.calls)
+    assert "Restore pages" in flat
+    assert "--disable-session-crashed-bubble" in flat
+    assert "--hide-crash-restore-bubble" in flat
+    assert "html.duckduckgo.com" not in flat
+    assert "pyautogui" not in flat
 
 
 def test_open_browser_rejects_bad_url(tmp_path: Path):

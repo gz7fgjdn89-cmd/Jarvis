@@ -43,6 +43,23 @@ _SKIP_RESULT_HOST_PARTS = (
     "google.com",
     "gstatic.com",
 )
+# Hide Chrome's restore/crash bubble. Extra flags pass through the sandbox wrapper.
+_CHROME_BROWSE_FLAGS = (
+    "--disable-session-crashed-bubble "
+    "--hide-crash-restore-bubble "
+    "--no-first-run "
+    "--no-default-browser-check"
+)
+_DISMISS_DIALOG_NAMES = (
+    "Restore pages",
+    "Restore Pages",
+    "didn't shut down",
+    "did not shut down",
+    "Aw, Snap",
+    "He's Dead",
+    "session crashed",
+    "Chrome crash",
+)
 
 
 @dataclass(frozen=True)
@@ -489,16 +506,20 @@ class VmController:
 
     def open_browser(self, url: str = "about:blank") -> VmActionResult:
         """Launch Chromium inside the VM (does not open a host browser)."""
-        status = self.status()
-        if not status.meta.get("running"):
-            return VmActionResult(ok=False, message=status.message)
         safe = (url or "about:blank").strip()
         if not re.match(r"^(https?://|about:)", safe, re.I):
             return VmActionResult(
                 ok=False,
                 message="open_browser: only http(s) or about: URLs allowed",
             )
-        cmd = f"DISPLAY={self.display} nohup chromium {shlex_quote(safe)} >/tmp/chrome.log 2>&1 &"
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        self.dismiss_browser_dialogs()
+        cmd = (
+            f"DISPLAY={self.display} nohup chromium {_CHROME_BROWSE_FLAGS} "
+            f"{shlex_quote(safe)} >/tmp/chrome.log 2>&1 &"
+        )
         argv = self._exec_argv("bash", "-lc", cmd)
         if argv is None:
             return VmActionResult(ok=False, message="docker not found on PATH")
@@ -512,6 +533,58 @@ class VmController:
             ok=True,
             message=f"sandbox opened browser → {safe}",
             meta={"url": safe, "hijack_host_desktop": False},
+        )
+
+    def dismiss_browser_dialogs(self) -> VmActionResult:
+        """Close Chrome restore/crash dialogs on the virtual display.
+
+        Uses xdotool inside the sandbox. Never restores the previous session
+        (that would reopen a challenged search page) and never touches the
+        Windows mouse.
+        """
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing dismiss: hijack_host_desktop is enabled (must be false)",
+            )
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        names = " ".join(shlex_quote(name) for name in _DISMISS_DIALOG_NAMES)
+        script = (
+            f"export DISPLAY={shlex_quote(self.display)}; "
+            "dismiss_window() { "
+            "  wid=\"$1\"; "
+            "  [ -n \"$wid\" ] || return 0; "
+            "  xdotool windowactivate --sync \"$wid\" >/dev/null 2>&1 || true; "
+            "  xdotool key --window \"$wid\" Escape >/dev/null 2>&1 || true; "
+            "  xdotool windowclose \"$wid\" >/dev/null 2>&1 || true; "
+            "}; "
+            f"for pat in {names}; do "
+            "  xdotool search --onlyvisible --name \"$pat\" 2>/dev/null | "
+            "  while read -r wid; do dismiss_window \"$wid\"; done; "
+            "done; "
+            "wid=$(xdotool search --onlyvisible --class 'Google-chrome' 2>/dev/null | tail -n 1); "
+            "if [ -z \"$wid\" ]; then wid=$(xdotool search --onlyvisible --class 'Chromium' 2>/dev/null | tail -n 1); fi; "
+            "if [ -n \"$wid\" ]; then "
+            "  xdotool windowactivate --sync \"$wid\" >/dev/null 2>&1 || true; "
+            "  xdotool key --window \"$wid\" Escape >/dev/null 2>&1 || true; "
+            "fi; "
+            "exit 0"
+        )
+        argv = self._exec_argv("bash", "-lc", script)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox dismiss_browser_dialogs")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            log.info("sandbox dismiss_browser_dialogs: %s", err[:300])
+        return VmActionResult(
+            ok=True,
+            message="sandbox dismissed Chrome restore/crash dialogs",
+            meta={"hijack_host_desktop": False},
         )
 
     def focus_browser(self) -> VmActionResult:
@@ -567,6 +640,7 @@ class VmController:
                 ok=False,
                 message="navigate: only http(s) URLs allowed",
             )
+        self.dismiss_browser_dialogs()
         focused = self.focus_browser()
         if not focused.ok:
             launched = self.open_browser(safe)
@@ -613,8 +687,18 @@ class VmController:
                 ok=False,
                 message="fetch_page_text: only http(s) URLs allowed",
             )
+        if is_search_engine_url(safe):
+            return VmActionResult(
+                ok=False,
+                message=(
+                    "skipped search-engine page; sandbox research uses "
+                    "web_search hits instead of a challenged results URL"
+                ),
+                meta={"url": safe, "hijack_host_desktop": False, "skipped_search_page": True},
+            )
         fetch_url = readable_fetch_url(safe)
-        fallback = ddg_lite_fallback_url(safe) or ddg_lite_fallback_url(fetch_url)
+        # Do not fall back onto a DuckDuckGo HTML/lite challenge page.
+        fallback = ""
         limit = max(200, min(int(max_chars), 8000))
         link_n = max(0, min(int(max_links), 20))
         # Inline script: sandbox image already has python3. No host network fetch.
@@ -865,7 +949,7 @@ def is_search_engine_url(url: str) -> bool:
 
 
 def search_results_url(query: str) -> str:
-    """HTML DuckDuckGo results Chromium can show and urllib can read."""
+    """Legacy HTML DuckDuckGo URL. Sandbox research must not browse this page."""
     q = (query or "").strip()
     return "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q})
 
@@ -903,9 +987,11 @@ def unwrap(href):
     return href
 
 raw = fetch(url)
-if challenged(raw) and fallback:
-    raw = fetch(fallback)
-    url = fallback
+if challenged(raw):
+    print("LINKS:")
+    print("TEXT:")
+    print("Search page returned a bot challenge; skipped without solving it.")
+    raise SystemExit(0)
 
 hrefs = re.findall(r'''href=["']([^"']+)''', raw, flags=re.I)
 clean = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", raw)
