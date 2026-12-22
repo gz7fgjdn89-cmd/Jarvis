@@ -213,11 +213,14 @@ class SpeechIO:
             )
             import subprocess
 
+            from jarvis.win_subprocess import hidden_subprocess_kwargs
+
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
                 check=False,
                 capture_output=True,
                 text=True,
+                **hidden_subprocess_kwargs(),
             )
             return
 

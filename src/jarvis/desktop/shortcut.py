@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.config import repo_root
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 
 def windows_scripts_dir(root: Path | None = None) -> Path:
@@ -99,6 +100,7 @@ def _install_via_vbs(install_vbs: Path, root: Path) -> dict[str, Any]:
         capture_output=True,
         text=True,
         check=False,
+        **hidden_subprocess_kwargs(),
     )
     shortcut = desktop_dir() / "JARVIS.lnk"
     # GUI-subsystem wscript may leave returncode unset/odd; trust the .lnk.
@@ -148,6 +150,7 @@ def _install_via_com(vbs_target: Path, ico: Path, root: Path) -> dict[str, Any]:
         capture_output=True,
         text=True,
         check=False,
+        **hidden_subprocess_kwargs(),
     )
     try:
         helper.unlink(missing_ok=True)

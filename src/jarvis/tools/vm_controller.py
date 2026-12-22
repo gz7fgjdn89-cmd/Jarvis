@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from jarvis.config import load_yaml, repo_root
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +76,7 @@ def _default_run(
         text=True,
         timeout=timeout,
         check=False,
+        **hidden_subprocess_kwargs(),
     )
 
 

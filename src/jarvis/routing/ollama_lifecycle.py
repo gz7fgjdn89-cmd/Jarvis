@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from jarvis.routing.vision_http import http_get_json, http_json, probe_url
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -149,8 +150,7 @@ def _popen_detached(cmd: list[str]) -> subprocess.Popen[Any]:
     }
     if sys.platform == "win32":
         # CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        flags = 0x08000000 | 0x00000008 | 0x00000200
-        kwargs["creationflags"] = flags
+        kwargs.update(hidden_subprocess_kwargs(detached=True))
         kwargs["close_fds"] = True
     else:
         kwargs["start_new_session"] = True
