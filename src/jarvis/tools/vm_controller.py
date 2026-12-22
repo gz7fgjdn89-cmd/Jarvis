@@ -496,6 +496,153 @@ class VmController:
             meta={"url": safe, "hijack_host_desktop": False},
         )
 
+    def press_key(self, key: str) -> VmActionResult:
+        """Send one allowlisted key (or chord) via xdotool. Host keyboard untouched."""
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing key: hijack_host_desktop is enabled (must be false)",
+            )
+        mapped = _normalize_key(key)
+        if mapped is None:
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox press_key: key not allowlisted: {key!r}",
+            )
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        cmd = f"DISPLAY={self.display} xdotool key -- {shlex_quote(mapped)}"
+        argv = self._exec_argv("bash", "-lc", cmd)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox press_key")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(ok=False, message=f"sandbox press_key failed: {err[:500]}")
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox key {mapped} on {self.display}",
+            meta={"key": mapped, "hijack_host_desktop": False},
+        )
+
+    def scroll(self, direction: str = "down", *, clicks: int = 3) -> VmActionResult:
+        """Scroll the virtual display (xdotool buttons 4/5). Host mouse untouched."""
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing scroll: hijack_host_desktop is enabled (must be false)",
+            )
+        direc = (direction or "down").strip().lower()
+        button = {"down": 5, "up": 4, "left": 6, "right": 7}.get(direc)
+        if button is None:
+            return VmActionResult(ok=False, message=f"sandbox scroll: bad direction {direction!r}")
+        n = max(1, min(int(clicks), 20))
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        cmd = f"DISPLAY={self.display} xdotool click --repeat {n} {button}"
+        argv = self._exec_argv("bash", "-lc", cmd)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox scroll")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(ok=False, message=f"sandbox scroll failed: {err[:500]}")
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox scroll {direc} x{n} on {self.display}",
+            meta={"direction": direc, "clicks": n, "hijack_host_desktop": False},
+        )
+
+    def ensure_ready(
+        self,
+        *,
+        auto_start: bool = True,
+        wait_sec: float = 20.0,
+    ) -> VmActionResult:
+        """Return ready status, or auto-start when the container is down.
+
+        Never falls back to the host desktop. If Docker is missing, ``ok`` is
+        False and the message tells the user how to start the sandbox.
+        """
+        status = self.status()
+        if status.meta.get("running"):
+            return status
+        if not auto_start:
+            return VmActionResult(
+                ok=False,
+                message=status.message or "sandbox is not running",
+                meta=dict(status.meta),
+            )
+        if status.meta.get("docker") is False:
+            return VmActionResult(
+                ok=False,
+                message=status.message
+                or "docker not found on PATH — install Docker Desktop (WSL2)",
+                meta=dict(status.meta),
+            )
+        # Prefer a fast up when the image already exists; build only if needed.
+        started = self.start(build=False)
+        if not started.ok:
+            started = self.start(build=True)
+        if not started.ok:
+            return started
+        deadline = time.monotonic() + max(0.0, float(wait_sec))
+        last = self.status()
+        while time.monotonic() < deadline:
+            if last.meta.get("running") and last.meta.get("display_up", True):
+                return last
+            time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+            last = self.status()
+        if last.meta.get("running"):
+            return last
+        return VmActionResult(
+            ok=False,
+            message=last.message or started.message,
+            meta=dict(last.meta or started.meta),
+        )
+
+
+_KEY_ALIASES = {
+    "enter": "Return",
+    "return": "Return",
+    "tab": "Tab",
+    "escape": "Escape",
+    "esc": "Escape",
+    "backspace": "BackSpace",
+    "delete": "Delete",
+    "space": "space",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "ctrl+l": "ctrl+l",
+    "ctrl+a": "ctrl+a",
+    "ctrl+c": "ctrl+c",
+    "ctrl+v": "ctrl+v",
+    "ctrl+t": "ctrl+t",
+    "ctrl+w": "ctrl+w",
+    "alt+left": "alt+Left",
+}
+
+
+def _normalize_key(key: str) -> str | None:
+    raw = (key or "").strip()
+    if not raw or len(raw) > 24:
+        return None
+    mapped = _KEY_ALIASES.get(raw.lower())
+    if mapped:
+        return mapped
+    # Single printable character keys (xdotool names them as-is when safe).
+    if len(raw) == 1 and raw.isalnum():
+        return raw
+    return None
+
 
 def shlex_quote(value: str) -> str:
     """Minimal single-quote for embedding in bash -lc (stdlib shlex.quote)."""

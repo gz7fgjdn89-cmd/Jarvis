@@ -16,8 +16,9 @@ Host desktop path (legacy, gated):
   HUD phrase → parse_desktop_intent → DesktopSafetyGate → pyautogui / stub
   (dry_run + require_confirm in configs/safety.yaml desktop:)
 
-Sandbox desktop path (Phase 3 — preferred for GUI):
-  HUD/CLI "… in sandbox" → VmController → docker exec xdotool/scrot
+Sandbox desktop path (Phase 3 — default for GUI):
+  HUD/CLI computer-use (no "in sandbox" required) → DesktopAgent
+    → auto-start VmController if down → screenshot / xdotool / Chromium
   sandbox_vm: Ubuntu + XFCE + Xvfb + x11vnc + noVNC + Chromium
   Watch: http://127.0.0.1:6080/vnc.html — host mouse never hijacked
 ```

@@ -129,7 +129,7 @@ def test_bridge_routes_type_without_capture(monkeypatch):
             "require_confirm": True,
         }
     }
-    result = bridge.run_smoke_turn('type "hello" in chrome')
+    result = bridge.run_smoke_turn('type "hello" on my windows desktop')
     assert result["ok"] is True
     assert result["desktop_action"] is True
     assert result["lane"] == "desktop"
@@ -159,7 +159,7 @@ def test_dry_run_confirm_does_not_describe(monkeypatch):
         "default_target": "full",
         "output_dir": "out/captures",
     }
-    first = bridge.run_smoke_turn('type "hello" in chrome')
+    first = bridge.run_smoke_turn('type "hello" on my windows desktop')
     assert first["desktop_action"] is True
     assert first.get("dry_run") is True
     assert bridge._pending_desktop is not None
@@ -206,7 +206,7 @@ def test_chat_confirm_runs_live_require_confirm(monkeypatch):
         "_reload_safety_cfg",
         lambda: None,
     )
-    pending = bridge.run_smoke_turn('type "hello" in chrome')
+    pending = bridge.run_smoke_turn('type "hello" on my windows desktop')
     assert pending["needs_confirm"] is True
     assert bridge._pending_desktop is not None
 
@@ -252,14 +252,14 @@ def test_bridge_confirm_flow_for_live(monkeypatch):
     )
     monkeypatch.setattr(bridge, "_reload_safety_cfg", lambda: None)
     # Host type still uses confirm; HUD "search for …" goes to brain web_search.
-    pending = bridge.run_smoke_turn('type "quantum" in chrome')
+    pending = bridge.run_smoke_turn('type "quantum" on my windows desktop')
     assert pending["needs_confirm"] is True
     assert bridge._pending_desktop is not None
     cancelled = bridge.confirm_desktop_action(confirm=False)
     assert cancelled.get("cancelled") is True
     assert bridge._pending_desktop is None
 
-    pending2 = bridge.run_smoke_turn("focus chrome")
+    pending2 = bridge.run_smoke_turn("focus chrome on my windows desktop")
     assert pending2["needs_confirm"] is True
     done = bridge.confirm_desktop_action(confirm=True)
     assert done["ok"] is True
@@ -287,7 +287,7 @@ def test_dry_run_confirm_then_live_after_reload(monkeypatch):
         "jarvis.desktop.automation.build_backend",
         lambda **_k: StubBackend(),
     )
-    first = bridge.run_smoke_turn('type "hello"')
+    first = bridge.run_smoke_turn('type "hello" on my windows desktop')
     assert first.get("dry_run") is True
     assert bridge._pending_desktop is not None
 

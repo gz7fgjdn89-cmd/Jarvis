@@ -77,7 +77,7 @@ def test_hud_start_sandbox():
     assert result["sandbox_action"] is True
     assert result["hijack_host_desktop"] is False
     assert result["desktop_action"] is False
-    assert vm.calls[0][0] == "start"
+    assert any(c[0] == "start" for c in vm.calls)
     assert "6080" in result["reply"]
 
 
@@ -99,11 +99,22 @@ def test_hud_click_in_vm():
     assert ("click", 100, 200, 1) in vm.calls
 
 
-def test_host_type_still_desktop_lane():
-    """Without sandbox keywords, type/click stay on gated host-desktop path."""
+def test_type_in_chrome_auto_routes_to_sandbox():
+    """GUI type/click without sandbox keywords still uses the VM, not the host mouse."""
     vm = _FakeVm()
     bridge = JarvisBridge(window=None, vm=vm)
     result = bridge.run_smoke_turn('type "hello" in chrome')
+    assert result["sandbox_action"] is True
+    assert result["lane"] == "sandbox"
+    assert result["desktop_action"] is False
+    assert result["hijack_host_desktop"] is False
+    assert ("type_text", "hello") in vm.calls
+
+
+def test_explicit_host_type_stays_gated_desktop():
+    vm = _FakeVm()
+    bridge = JarvisBridge(window=None, vm=vm)
+    result = bridge.run_smoke_turn('type "hello" on my windows desktop')
     assert result.get("sandbox_action") is not True
     assert result["desktop_action"] is True
     assert result["lane"] == "desktop"

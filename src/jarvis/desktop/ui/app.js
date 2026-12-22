@@ -48,6 +48,8 @@ const STATUS_SPEAK_CUES = {
   "Searching…": "Searching the web.",
   "Analyzing…": "Analyzing.",
   "Talking to Grok…": "Outsourcing.",
+  "On sandbox…": "Using my desktop.",
+  "Starting sandbox…": "Starting my desktop.",
   "Typing…": "Typing.",
   "Acting…": "Acting.",
   "Listening…": "Listening.",

@@ -131,30 +131,24 @@ def cmd_arm(args: argparse.Namespace) -> int:
 
 
 def cmd_desktop(args: argparse.Namespace) -> int:
-    """Dry-run / live desktop focus·type·click·search (see configs/safety.yaml desktop).
-
-    Phrases that mention sandbox / virtual desktop route to VmController instead
-    of host pyautogui (host path stays gated).
-    """
+    """GUI automation: sandboxed desktop by default; --host for gated Windows path."""
     from jarvis.desktop.automation import DesktopAutomation
     from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
-    from jarvis.tools.vm_controller import (
-        VmController,
-        strip_sandbox_hint,
-        wants_sandbox,
-    )
+    from jarvis.tools.sandbox_route import wants_host_desktop
 
     phrase = args.phrase
-    use_sandbox = bool(getattr(args, "sandbox", False)) or (
-        bool(phrase) and wants_sandbox(phrase)
+    force_host = bool(getattr(args, "host", False)) or (
+        bool(phrase)
+        and wants_host_desktop(phrase)
+        and not getattr(args, "sandbox", False)
     )
-    if use_sandbox:
+    if not force_host:
         return _run_desktop_in_sandbox(args)
 
     cfgs = load_configs()
     auto = DesktopAutomation(cfgs["safety"])
     if phrase:
-        intent = parse_desktop_intent(strip_sandbox_hint(phrase) if use_sandbox else phrase)
+        intent = parse_desktop_intent(phrase)
         if intent is None:
             print(f"Could not parse desktop intent from: {phrase!r}")
             return 2
@@ -176,13 +170,11 @@ def cmd_desktop(args: argparse.Namespace) -> int:
 
 
 def _run_desktop_in_sandbox(args: argparse.Namespace) -> int:
-    """Execute type/click (or control verbs) inside the sandboxed VM."""
-    from jarvis.desktop.intent import DesktopIntent, parse_desktop_intent
-    from jarvis.tools.vm_controller import (
-        VmController,
-        parse_sandbox_command,
-        strip_sandbox_hint,
-    )
+    """Execute type/click/browse (or a free-form task) inside the sandboxed VM."""
+    from jarvis.desktop.intent import DesktopIntent
+    from jarvis.tools.desktop_agent import DesktopAgent
+    from jarvis.tools.sandbox_route import sandbox_unavailable_prompt
+    from jarvis.tools.vm_controller import VmController, parse_sandbox_command
 
     vm = VmController()
     phrase = args.phrase
@@ -190,29 +182,38 @@ def _run_desktop_in_sandbox(args: argparse.Namespace) -> int:
         control = parse_sandbox_command(phrase)
         if control == "start":
             result = vm.start()
-        elif control == "stop":
+            print(result)
+            return 0 if result.ok else 1
+        if control == "stop":
             result = vm.stop()
-        elif control == "status":
+            print(result)
+            return 0 if result.ok else 1
+        if control == "status":
             result = vm.status()
-        elif control == "screenshot":
-            result = vm.screenshot()
-        else:
-            intent = parse_desktop_intent(strip_sandbox_hint(phrase))
-            if intent is None:
-                print(f"Could not parse sandbox intent from: {phrase!r}")
-                print("Try: jarvis sandbox status | click X Y | type TEXT")
-                return 2
-            result = _vm_from_desktop_intent(vm, intent)
-    else:
-        intent = DesktopIntent(
-            action=args.action,
-            text=args.text,
-            window_title=args.window,
-            x=args.x,
-            y=args.y,
-            heuristic=args.heuristic,
-        )
-        result = _vm_from_desktop_intent(vm, intent)
+            print(result)
+            return 0 if result.ok else 1
+        ready = vm.ensure_ready(auto_start=True)
+        if not ready.ok:
+            print(sandbox_unavailable_prompt(ready.message))
+            return 1
+        agent = DesktopAgent(vm=vm)
+        outcome = agent.run(phrase)
+        print(outcome.text)
+        return 0 if outcome.ok else 1
+
+    ready = vm.ensure_ready(auto_start=True)
+    if not ready.ok:
+        print(sandbox_unavailable_prompt(ready.message))
+        return 1
+    intent = DesktopIntent(
+        action=args.action,
+        text=args.text,
+        window_title=args.window,
+        x=args.x,
+        y=args.y,
+        heuristic=args.heuristic,
+    )
+    result = _vm_from_desktop_intent(vm, intent)
     print(result)
     return 0 if result.ok else 1
 
@@ -251,6 +252,8 @@ def cmd_sandbox(args: argparse.Namespace) -> int:
 
     from jarvis.tools.vm_controller import VmController
 
+    from jarvis.tools.sandbox_route import sandbox_unavailable_prompt
+
     vm = VmController()
     action = args.sandbox_action
     if action == "start":
@@ -259,17 +262,22 @@ def cmd_sandbox(args: argparse.Namespace) -> int:
         result = vm.stop()
     elif action == "status":
         result = vm.status()
-    elif action == "screenshot":
-        result = vm.screenshot(args.out)
-    elif action == "click":
-        result = vm.click(args.x, args.y)
-    elif action == "type":
-        result = vm.type_text(args.text)
-    elif action == "open":
-        result = vm.open_browser(args.url)
     else:
-        print(f"unknown sandbox action: {action}")
-        return 2
+        ready = vm.ensure_ready(auto_start=True)
+        if not ready.ok:
+            print(sandbox_unavailable_prompt(ready.message))
+            return 1
+        if action == "screenshot":
+            result = vm.screenshot(args.out)
+        elif action == "click":
+            result = vm.click(args.x, args.y)
+        elif action == "type":
+            result = vm.type_text(args.text)
+        elif action == "open":
+            result = vm.open_browser(args.url)
+        else:
+            print(f"unknown sandbox action: {action}")
+            return 2
 
     if getattr(args, "json", False):
         print(json.dumps(result.as_dict(), indent=2))
@@ -374,6 +382,10 @@ def cmd_brain(args: argparse.Namespace) -> int:
     print(f"reason={turn.reason}")
     if turn.search_provider:
         print(f"search_provider={turn.search_provider} hits={len(turn.search_hits)}")
+    if turn.novnc_url:
+        print(f"novnc_url={turn.novnc_url}")
+    if turn.screenshot_path:
+        print(f"screenshot={turn.screenshot_path}")
     print(turn.text)
     return 0 if turn.ok else 1
 
@@ -421,12 +433,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     br = sub.add_parser(
         "brain",
-        help="Phase 1–2 brain: local Qwen2.5-7B; web_search; complex_code/deep_reasoning → Grok 4.7",
+        help="Brain: local Qwen2.5-7B; memory; web_search; sandbox desktop; Grok 4.7 for hard intents",
     )
     br.add_argument("message", help="User message")
     br.add_argument(
         "--intent",
-        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search"],
+        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search", "desktop"],
         default=None,
         help="Force intent (otherwise heuristic from config/models.yaml)",
     )
@@ -473,7 +485,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser(
         "desktop",
-        help="Host desktop automation (dry-run+confirm) or sandbox when phrase says so",
+        help="Sandboxed desktop by default (auto-routes GUI). --host for gated Windows path",
     )
     d.add_argument(
         "phrase",
@@ -506,6 +518,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--sandbox",
         action="store_true",
         help="Force Phase 3 sandbox VM (never hijacks host mouse)",
+    )
+    d.add_argument(
+        "--host",
+        action="store_true",
+        help="Legacy Windows host automation (dry-run + confirm; never default)",
     )
     d.set_defaults(func=cmd_desktop)
 

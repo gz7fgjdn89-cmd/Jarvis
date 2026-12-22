@@ -35,7 +35,10 @@ sandbox_vm:
   width: 1280
   height: 720
   screenshot_dir: out/sandbox
-  note: "GUI click/type/screenshot only inside Docker Xvfb — never host pyautogui."
+  auto_start: true
+  agent_max_steps: 8
+  browse_settle_sec: 1.0
+  note: "GUI click/type/screenshot only inside Docker Xvfb — never host pyautogui. Auto-start when a computer-use turn needs the sandbox."
 
 web_search:
   # Phase 2 — allow local SearXNG + DuckDuckGo fallback (no paid search API).
