@@ -28,6 +28,8 @@ _STATUS_CUES: dict[str, str] = {
     "Searching…": "Searching the web.",
     "Analyzing…": "Analyzing.",
     "Talking to Grok…": "Outsourcing.",
+    "On sandbox…": "Using my desktop.",
+    "Starting sandbox…": "Starting my desktop.",
     "Typing…": "Typing.",
     "Acting…": "Acting.",
     "Listening…": "Listening.",
@@ -83,6 +85,13 @@ def brief_spoken_line(
         if first and len(first) <= max_chars and not first.lower().startswith("dry-run"):
             return _clip(first, max_chars)
         return _clip("Done.", max_chars)
+
+    if intent in ("desktop", "sandbox_agent") or (
+        isinstance(intent, str) and intent.startswith("sandbox_")
+    ):
+        if ok is False:
+            return _clip(_first_content_line(raw) or "Sandbox desktop unavailable.", max_chars)
+        return _clip("Done on my desktop.", max_chars)
 
     if intent == "web_search":
         # Doer: confirm completion; user reads hits in chat.

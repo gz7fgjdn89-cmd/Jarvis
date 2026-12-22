@@ -8,7 +8,7 @@ Blueprint rebuild (source of truth: local-first VRAM relay). **Phase 1–2 brain
 2. **Live web search** — SearXNG (optional Docker `:8080`) + DuckDuckGo HTML fallback; synthesizes with local dispatcher (`jarvis.tools.web_search`).
 3. **Grok 4.7 API outsource** — `complex_code` / `deep_reasoning` (and local failure fallback) via `XAI_API_KEY`.
 
-HUD (`jarvis ui`) chats through `BrainOrchestrator`. Legacy screen-capture / host type·click remain for explicit asks (gated dry-run). **Phase 3** GUI automation uses `sandbox_vm` (Docker + Xvfb + noVNC) via `VmController` — host mouse never hijacked.
+HUD (`jarvis ui`) chats through `BrainOrchestrator`. Computer-use auto-routes to the sandboxed desktop (`DesktopAgent` + `VmController`) without the user saying “in sandbox”. Legacy screen-capture / host type·click remain for explicit *my screen* / *windows desktop* asks (gated dry-run). Host mouse never hijacked.
 
 Later: VRAM specialists, self-evolve; hobby desk arm skills — **never** raw joint-angle streaming from a model.
 
@@ -31,7 +31,8 @@ jarvis memory forget m_xxxxxxxx
 # cd sandbox_vm && docker compose up -d --build
 # open http://127.0.0.1:6080/vnc.html
 # jarvis sandbox status
-# jarvis desktop "type hello in sandbox"
+# jarvis desktop "type hello in chrome"   # sandbox by default
+# jarvis brain "open https://example.com"
 # Windows host only:
 # powershell -ExecutionPolicy Bypass -File .\scripts\windows\check-local-inference.ps1
 jarvis smoke          # dry stub path — no GPU/API keys
@@ -39,7 +40,8 @@ jarvis capture
 jarvis route --workflow describe
 jarvis route --workflow image_to_3d
 jarvis arm move_to --x 0.05 --y 0.2 --z 0.1
-jarvis desktop "type hello in chrome"   # host dry-run (gated); prefer sandbox
+jarvis desktop "type hello in chrome"   # sandbox agent (default)
+jarvis desktop --host "type hello on my windows desktop"   # host dry-run (gated)
 jarvis sandbox status
 pip install -e ".[windows]"   # HUD + mss + edge-tts + STT + pyautogui
 jarvis ui
@@ -56,7 +58,7 @@ pytest
 | Phase 1–2 brain | `jarvis.core.orchestrator.BrainOrchestrator` | local Qwen2.5-7B; web_search via SearXNG/DDG; Grok 4.7 for complex_code/deep_reasoning (`config/models.yaml`); lasting memory injected per turn |
 | Lasting memory | `jarvis.core.memory.MemoryStore` | JSON under OS data dir (Windows `%LOCALAPPDATA%\\Jarvis\\memory.json`); durable facts only; `jarvis memory list/forget` |
 | Web search | `jarvis.tools.web_search.WebSearchTool` | SearXNG `:8080` optional; DuckDuckGo HTML fallback |
-| Sandbox desktop | `jarvis.tools.vm_controller.VmController` | Docker XFCE + Xvfb + noVNC `:6080`; click/type via xdotool; host never hijacked |
+| Sandbox desktop | `jarvis.tools.desktop_agent.DesktopAgent` / `VmController` | Auto-routes computer-use; Docker XFCE + Xvfb + noVNC `:6080`; see/click/type/browse; host never hijacked |
 | Local (legacy VLM) | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` |
 | Grok (legacy vision) | `jarvis.routing.grok` | stub; real vision needs `XAI_API_KEY` (premium chat ≠ API) |
 | Specialist | `jarvis.specialists.*` / `jarvis.tools.*` | stubs until Phase 4 |

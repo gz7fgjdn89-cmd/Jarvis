@@ -186,6 +186,9 @@ def test_wants_sandbox_and_strip():
     assert wants_sandbox("sandbox status")
     assert not wants_sandbox("type hello in chrome")
     assert not wants_sandbox("hello jarvis")
+    from jarvis.tools.sandbox_route import needs_sandbox_desktop
+
+    assert needs_sandbox_desktop("type hello in chrome")
 
     assert strip_sandbox_hint("type hello in sandbox") == "type hello"
     assert strip_sandbox_hint("click 10 20 in the vm") == "click 10 20"
@@ -198,6 +201,60 @@ def test_parse_sandbox_command():
     assert parse_sandbox_command("sandbox status") == "status"
     assert parse_sandbox_command("sandbox screenshot") == "screenshot"
     assert parse_sandbox_command("type hi in sandbox") is None
+
+
+def test_press_key_allowlist(tmp_path: Path):
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),
+            _proc(""),
+            _proc(""),
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    bad = vm.press_key("rm -rf /")
+    assert bad.ok is False
+    ok = vm.press_key("enter")
+    assert ok.ok is True
+    flat = " ".join(" ".join(c) for c in runner.calls)
+    assert "xdotool" in flat
+    assert "pyautogui" not in flat
+
+
+def test_ensure_ready_starts_when_down(tmp_path: Path):
+    compose = tmp_path / "sandbox_vm"
+    compose.mkdir()
+    (compose / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    runner = _FakeRunner(
+        [
+            _proc("", "No such object", 1),  # status inspect — down
+            _proc(""),  # compose up (no build)
+            _proc("true\n"),  # start() status inspect
+            _proc(""),  # start() xdpyinfo
+            _proc("true\n"),  # ensure_ready poll inspect
+            _proc(""),  # ensure_ready poll xdpyinfo
+        ]
+    )
+    vm = VmController(
+        config={
+            "hijack_host_desktop": False,
+            "compose_dir": "sandbox_vm",
+            "compose_file": "docker-compose.yml",
+        },
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.ensure_ready(auto_start=True, wait_sec=0)
+    assert result.ok is True
+    assert any("compose" in c and "up" in c for c in runner.calls)
 
 
 def test_open_browser_rejects_bad_url(tmp_path: Path):

@@ -1,8 +1,8 @@
 # Desktop HUD
 
-Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, live **web search**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `Talking to Grok…`.
+Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, lasting **memory**, live **web search**, sandboxed **desktop**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `On sandbox…` / `Talking to Grok…` / `Memory…`.
 
-Explicit **what's on screen?** still uses the legacy capture → VLM path. Host **type / focus / click** stay dry-run + confirm. Prefer Phase 3 sandbox phrases (`type hi in sandbox`, `start sandbox`) — see [`docs/sandbox-vm.md`](sandbox-vm.md).
+Ask **remember that …** / **list memories** / **forget …** for lasting local facts — see [`docs/memory.md`](memory.md). Explicit **what's on my screen?** still uses the legacy capture → VLM path. Computer-use (`open chrome`, `type … in chrome`, `browse to …`, `what do you see`) auto-routes to the sandboxed desktop — you do not need to say “in sandbox”. Host **type / focus / click** stay available only for explicit Windows-host asks (`… on my windows desktop`) and remain dry-run + confirm. See [`docs/sandbox-vm.md`](sandbox-vm.md).
 
 ## Why pywebview (not Electron/Tauri)
 

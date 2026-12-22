@@ -45,9 +45,9 @@ jarvis update --check-only
 - Always-on-top cyan HUD; day-to-day chat → **BrainOrchestrator** (local Qwen2.5-7B / web search / Grok). Chip: `Thinking…` / `Searching…` / `Talking to Grok…` / `Analyzing…` / update chips.
 - Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
 - Ask **remember that …** / **list memories** / **forget …** → lasting local memory (see `docs/memory.md`). CLI: `jarvis memory list`.
-- Ask **what's on screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
-- Ask **type "…" in sandbox** / **start sandbox** → Phase 3 sandboxed VM (`docs/sandbox-vm.md`); watch at `http://127.0.0.1:6080/vnc.html`.
-- Ask **type "…" in chrome** / **focus …** / **click …** (no sandbox keyword) → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`).
+- Ask **what's on my screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
+- Ask **open chrome** / **browse to …** / **type "…" in chrome** / **what do you see** → sandboxed desktop agent (no “in sandbox” required); watch at `http://127.0.0.1:6080/vnc.html`. Auto-starts Docker if the sandbox is down.
+- Ask **type "…" on my windows desktop** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`).
 - **TTS:** British neural `en-GB-OliverNeural` via `edge-tts` (network; short spoken lines); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.
 

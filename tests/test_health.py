@@ -68,6 +68,7 @@ def test_intent_classification_simple_vs_heavy():
     assert orch.classify_intent("please refactor the multi-file architecture") == "complex_code"
     assert orch.classify_intent("prove the tradeoffs with deep analysis") == "deep_reasoning"
     assert orch.classify_intent("search for AMD Vulkan drivers") == "web_search"
+    assert orch.classify_intent("open chrome and go to https://example.com") == "desktop"
     assert (
         orch.classify_intent("search up the definition of grey on the web")
         == "web_search"
@@ -131,6 +132,7 @@ def test_sandbox_permissions_shape():
     assert sb["container_name"] == "jarvis-sandbox"
     assert "6080" in sb["novnc_url"]
     assert sb["display"] == ":99"
+    assert sb.get("auto_start") is True
 
 
 def test_web_search_config_present():

@@ -27,10 +27,11 @@ from jarvis.desktop.status import StatusBus
 from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_restart
 from jarvis.routing.describe import truncate_screen_describe
 from jarvis.routing.policy import RoutingOrchestrator
+from jarvis.tools.desktop_agent import DesktopAgent
+from jarvis.tools.sandbox_route import needs_sandbox_desktop, wants_host_desktop
 from jarvis.tools.vm_controller import (
     VmController,
     parse_sandbox_command,
-    strip_sandbox_hint,
     wants_sandbox,
 )
 
@@ -117,6 +118,7 @@ class JarvisBridge:
         # Lazy: do not construct BrainOrchestrator (or import Ollama helpers) at HUD open.
         self._brain = brain
         self._vm = vm
+        self._desktop_agent: DesktopAgent | None = None
         self._launch_update_started = False
         # Gate JS pushes until the boot overlay dismisses — concurrent evaluate_js
         # during early WebView2 boot can native-crash Edge and tear the window down.
@@ -136,6 +138,11 @@ class JarvisBridge:
         if self._vm is None:
             self._vm = VmController()
         return self._vm
+
+    def _agent(self) -> DesktopAgent:
+        if self._desktop_agent is None:
+            self._desktop_agent = DesktopAgent(vm=self._vm_controller())
+        return self._desktop_agent
 
     def _orchestrator(self) -> Any:
         """Create the brain on first chat turn only — never during window open."""
@@ -500,10 +507,12 @@ class JarvisBridge:
         One chat turn via BrainOrchestrator (local Qwen / web_search / Grok).
 
         Legacy paths kept when clearly asked:
-        - screen describe (VLM) for explicit screen asks / empty SEND glance
-        - host type/click/focus with dry-run + confirm (not expanded)
+        - screen describe (VLM) for *my screen* / empty SEND glance
+        - host type/click/focus only when the user names the Windows host
+          (dry-run + confirm). Computer-use otherwise goes to the sandbox.
 
-        Chip: Thinking… / Searching… / Talking to Grok… / Analyzing… / Confirm action.
+        Chip: Thinking… / Searching… / Talking to Grok… / Analyzing… /
+        On sandbox… / Starting sandbox… / Confirm action.
         """
         try:
             return self._with_spoken(self._run_smoke_turn_inner(user_text))
@@ -684,6 +693,8 @@ class JarvisBridge:
             return "Talking to Grok…"
         if intent == "memory":
             return "Memory…"
+        if intent == "desktop":
+            return "On sandbox…"
         return "Thinking…"
 
     def _run_brain_turn(self, user_text: str) -> dict[str, Any]:
@@ -732,11 +743,21 @@ class JarvisBridge:
         if is_cancel_utterance(user_text):
             return self.confirm_desktop_action(confirm=False)
 
-        # Phase 3: sandbox control / type·click inside the VM (never host mouse).
-        if wants_sandbox(user_text):
+        from jarvis.core.memory import looks_like_memory_command
+
+        if looks_like_memory_command(user_text):
+            return self._run_brain_turn(user_text)
+
+        # Phase 3: sandbox control, explicit sandbox phrases, or auto-routed
+        # computer-use (click/type/browse) — never the host mouse.
+        if (
+            wants_sandbox(user_text)
+            or parse_sandbox_command(user_text)
+            or needs_sandbox_desktop(user_text)
+        ):
             return self._run_sandbox_turn(user_text)
 
-        # Explicit screen vision (or empty SEND glance) — legacy VLM describe.
+        # Explicit *my screen* vision (or empty SEND glance) — legacy VLM describe.
         if is_screen_ask(user_text):
             return self._run_screen_describe_turn(user_text)
 
@@ -745,7 +766,9 @@ class JarvisBridge:
             # Prefer Phase 2 web_search over host-browser search hijack.
             if desktop_intent.action == "search":
                 return self._run_brain_turn(user_text)
-            if desktop_intent.action in _HOST_DESKTOP_ACTIONS:
+            if desktop_intent.action in _HOST_DESKTOP_ACTIONS and wants_host_desktop(
+                user_text
+            ):
                 # Host path stays dry-run + confirm (gated).
                 return self._run_desktop_turn(desktop_intent, confirmed=False)
 
@@ -753,93 +776,99 @@ class JarvisBridge:
 
     def _run_sandbox_turn(self, user_text: str) -> dict[str, Any]:
         """Start/status/screenshot/click/type inside sandbox_vm (no host hijack)."""
-        import urllib.parse
-
         vm = self._vm_controller()
         control = parse_sandbox_command(user_text)
-        intent_label = control or "status"
-        self.status.set("Sandbox…")
+        intent_label = control or "agent"
+        status_now = None
+        try:
+            status_now = vm.status()
+        except Exception:
+            status_now = None
+        running = bool(status_now and status_now.meta.get("running"))
+        if control == "start" or (not running and control not in {"stop", "status"}):
+            self.status.set("Starting sandbox…")
+        else:
+            self.status.set("On sandbox…")
 
         if control == "start":
             result = vm.start()
-        elif control == "stop":
+            reply = result.message
+            novnc = result.meta.get("novnc_url") if result.meta else None
+            if result.path:
+                reply = f"{reply}\n{result.path}"
+            if novnc and "http" in str(novnc):
+                reply = f"{reply}\nWatch: {novnc}"
+            self.status.set("Idle")
+            return {
+                "ok": result.ok,
+                "reply": reply,
+                "status": self.status.text,
+                "lane": "sandbox",
+                "intent": "sandbox_start",
+                "capture": result.path,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": False,
+                "sandbox_action": True,
+                "brain": False,
+                "novnc_url": novnc,
+                "hijack_host_desktop": False,
+            }
+        if control == "stop":
             result = vm.stop()
-        elif control == "status":
+            self.status.set("Idle")
+            return {
+                "ok": result.ok,
+                "reply": result.message,
+                "status": self.status.text,
+                "lane": "sandbox",
+                "intent": "sandbox_stop",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": False,
+                "sandbox_action": True,
+                "brain": False,
+                "hijack_host_desktop": False,
+            }
+        if control == "status" or user_text.strip().lower() in {"sandbox", "vm"}:
             result = vm.status()
-        elif control == "screenshot":
-            result = vm.screenshot()
-        else:
-            intent = parse_desktop_intent(strip_sandbox_hint(user_text))
-            if intent is None:
-                # Bare "sandbox" / "in the vm" → status.
-                result = vm.status()
-                intent_label = "status"
-            elif intent.action == "click":
-                intent_label = "click"
-                if intent.x is None or intent.y is None:
-                    self.status.set("Idle")
-                    return {
-                        "ok": False,
-                        "reply": (
-                            "Sandbox click needs coordinates, e.g. "
-                            "`click 640 360 in sandbox`."
-                        ),
-                        "status": "Idle",
-                        "lane": "sandbox",
-                        "intent": "sandbox_click",
-                        "desktop_action": False,
-                        "sandbox_action": True,
-                        "brain": False,
-                    }
-                result = vm.click(intent.x, intent.y)
-            elif intent.action == "type_text":
-                intent_label = "type_text"
-                result = vm.type_text(intent.text or "")
-            elif intent.action == "search":
-                intent_label = "search"
-                q = (intent.text or "").strip()
-                url = "https://duckduckgo.com/?q=" + urllib.parse.quote(q)
-                result = vm.open_browser(url)
-            elif intent.action == "focus_window":
-                self.status.set("Idle")
-                return {
-                    "ok": False,
-                    "reply": (
-                        "Focus is host-desktop only. In the sandbox, open apps "
-                        "with `start sandbox` then type/click inside the VM."
-                    ),
-                    "status": "Idle",
-                    "lane": "sandbox",
-                    "intent": "sandbox_focus",
-                    "desktop_action": False,
-                    "sandbox_action": True,
-                    "brain": False,
-                }
-            else:
-                result = vm.status()
-                intent_label = "status"
+            reply = result.message
+            novnc = result.meta.get("novnc_url") if result.meta else None
+            if novnc and "http" in str(novnc):
+                reply = f"{reply}\nWatch: {novnc}"
+            self.status.set("Idle")
+            return {
+                "ok": result.ok,
+                "reply": reply,
+                "status": self.status.text,
+                "lane": "sandbox",
+                "intent": "sandbox_status",
+                "capture": None,
+                "target_mode": None,
+                "screen_ask": False,
+                "desktop_action": False,
+                "sandbox_action": True,
+                "brain": False,
+                "novnc_url": novnc,
+                "hijack_host_desktop": False,
+            }
 
-        reply = result.message
-        if result.path:
-            reply = f"{reply}\n{result.path}"
-        novnc = result.meta.get("novnc_url") if result.meta else None
-        if novnc and "http" in str(novnc):
-            reply = f"{reply}\nWatch: {novnc}"
-
+        agent_result = self._agent().run(user_text)
         self.status.set("Idle")
         return {
-            "ok": result.ok,
-            "reply": reply,
+            "ok": agent_result.ok,
+            "reply": agent_result.text,
             "status": self.status.text,
             "lane": "sandbox",
             "intent": f"sandbox_{intent_label}",
-            "capture": result.path,
+            "capture": agent_result.screenshot_path or None,
             "target_mode": None,
             "screen_ask": False,
             "desktop_action": False,
             "sandbox_action": True,
             "brain": False,
-            "novnc_url": novnc,
+            "novnc_url": agent_result.novnc_url,
             "hijack_host_desktop": False,
         }
 

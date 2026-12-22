@@ -1,4 +1,4 @@
-"""Main chat loop & intent router — local Qwen2.5-7B, Grok 4.7, Phase 2 web search."""
+"""Main chat loop & intent router — local Qwen2.5-7B, Grok 4.7, web search, sandbox desktop."""
 
 from __future__ import annotations
 
@@ -25,9 +25,15 @@ from jarvis.tools.web_search import (
 log = logging.getLogger(__name__)
 
 Intent = Literal[
-    "simple_chat", "complex_code", "deep_reasoning", "web_search", "memory", "unknown"
+    "simple_chat",
+    "complex_code",
+    "deep_reasoning",
+    "web_search",
+    "desktop",
+    "memory",
+    "unknown",
 ]
-Lane = Literal["local", "grok", "error", "memory"]
+Lane = Literal["local", "grok", "sandbox", "error", "memory"]
 
 # Strong web-search phrasing (HUD MIC/text + CLI). Keyword counting alone misses
 # "search up … on the web" because hints listed "search for" / "search the web".
@@ -71,6 +77,8 @@ class ChatTurn:
     reason: str
     search_provider: str = ""
     search_hits: list[dict[str, Any]] = field(default_factory=list)
+    screenshot_path: str = ""
+    novnc_url: str = ""
 
 
 def load_models_config(config_dir: Path | None = None) -> dict[str, Any]:
@@ -88,6 +96,8 @@ class BrainOrchestrator:
 
     - Simple chat → Ollama (:11434) or LM Studio (:1234/v1) with Qwen2.5-7B Q4_K_M
     - web_search → local SearXNG/DDG, then synthesize with local dispatcher
+    - desktop → sandboxed VM see/click/type/browse (host mouse never hijacked)
+    - memory commands → local MemoryStore (no LLM)
     - complex_code / deep_reasoning → Grok 4.7 API (``XAI_API_KEY``)
     - Local failure → optional Grok fallback when configured
     """
@@ -99,6 +109,7 @@ class BrainOrchestrator:
         config_dir: Path | None = None,
         web_search: WebSearchTool | None = None,
         memory: MemoryStore | None = None,
+        desktop_agent: Any | None = None,
     ) -> None:
         self.cfg = models_cfg if models_cfg is not None else load_models_config(config_dir)
         self.dispatcher = dict(self.cfg.get("dispatcher") or {})
@@ -115,6 +126,8 @@ class BrainOrchestrator:
                 search_cfg.setdefault(key, value)
         self.web_search = web_search or WebSearchTool(search_cfg, config_dir=config_dir)
         self.memory = memory if memory is not None else build_memory_store(config_dir=config_dir)
+        # Lazy: sandbox Docker is only touched when a desktop turn actually runs.
+        self._desktop_agent = desktop_agent
 
     @staticmethod
     def looks_like_web_search(message: str) -> bool:
@@ -136,6 +149,7 @@ class BrainOrchestrator:
             "deep_reasoning": 0,
             "simple_chat": 0,
             "web_search": 0,
+            "desktop": 0,
         }
         for intent, keywords in hints.items():
             if intent not in scores:
@@ -150,6 +164,17 @@ class BrainOrchestrator:
             return "deep_reasoning"
         if text.startswith("/search") or "web_search" in text:
             return "web_search"
+        if text.startswith("/desktop") or "desktop_agent" in text:
+            return "desktop"
+        # Computer-use beats web_search when the user wants a real browser GUI.
+        from jarvis.core.memory import looks_like_memory_command
+        from jarvis.tools.sandbox_route import needs_sandbox_desktop
+
+        if looks_like_memory_command(message):
+            return "memory"
+
+        if needs_sandbox_desktop(message):
+            return "desktop"
         # Strong web cues beat keyword ties (e.g. simple_chat "what is" vs "on the web").
         if self.looks_like_web_search(text):
             return "web_search"
@@ -170,6 +195,8 @@ class BrainOrchestrator:
             return "deep_reasoning"
         if best == "web_search":
             return "web_search"
+        if best == "desktop":
+            return "desktop"
         return "simple_chat"
 
     def chat(self, message: str, *, force_intent: Intent | None = None) -> ChatTurn:
@@ -178,6 +205,8 @@ class BrainOrchestrator:
             return memory_turn
 
         intent = force_intent or self.classify_intent(message)
+        if intent == "desktop":
+            return self._chat_desktop(message)
         if intent == "web_search":
             turn = self._chat_with_web(message)
         elif intent in self.force_grok:
@@ -287,6 +316,32 @@ class BrainOrchestrator:
             reason=f"web_search via {result.provider}; synthesis skipped",
             search_provider=result.provider,
             search_hits=list(result.hits),
+        )
+
+    def _desktop(self) -> Any:
+        if self._desktop_agent is None:
+            from jarvis.tools.desktop_agent import DesktopAgent
+
+            def _chat(prompt: str) -> str:
+                turn = self._chat_local(prompt, intent="desktop")
+                return turn.text if turn.ok else ""
+
+            self._desktop_agent = DesktopAgent(chat=_chat)
+        return self._desktop_agent
+
+    def _chat_desktop(self, message: str) -> ChatTurn:
+        agent = self._desktop()
+        result = agent.run(message)
+        return ChatTurn(
+            intent="desktop",
+            lane="sandbox",
+            engine="sandbox_vm",
+            model="vm_controller",
+            text=result.text,
+            ok=result.ok,
+            reason=result.reason,
+            screenshot_path=result.screenshot_path,
+            novnc_url=result.novnc_url,
         )
 
     # --- local engines -----------------------------------------------------

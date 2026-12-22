@@ -44,6 +44,8 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     "text": turn.text,
                     "search_provider": turn.search_provider,
                     "search_hits": turn.search_hits,
+                    "screenshot_path": turn.screenshot_path,
+                    "novnc_url": turn.novnc_url,
                 },
                 indent=2,
             )
@@ -53,6 +55,10 @@ def cmd_chat(args: argparse.Namespace) -> int:
         print(f"reason={turn.reason}")
         if turn.search_provider:
             print(f"search_provider={turn.search_provider} hits={len(turn.search_hits)}")
+        if turn.novnc_url:
+            print(f"novnc_url={turn.novnc_url}")
+        if turn.screenshot_path:
+            print(f"screenshot={turn.screenshot_path}")
         print(turn.text)
     return 0 if turn.ok else 1
 
@@ -122,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("message", help="User message")
     ch.add_argument(
         "--intent",
-        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search"],
+        choices=["simple_chat", "complex_code", "deep_reasoning", "web_search", "desktop"],
         default=None,
         help="Force intent classification",
     )
