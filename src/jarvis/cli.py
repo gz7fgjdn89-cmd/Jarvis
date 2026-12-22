@@ -240,19 +240,22 @@ def _vm_from_desktop_intent(vm: VmController, intent: Any) -> VmActionResult:
     if intent.action == "type_text":
         return vm.type_text(intent.text or "")
     if intent.action == "search":
-        # Open Chromium to a search URL inside the VM — never host Chrome.
+        # Find destination URLs with Jarvis web_search, then open those pages
+        # in sandbox Chromium. Never browse a DuckDuckGo challenge page.
         q = (intent.text or "").strip()
-        from jarvis.tools.vm_controller import search_results_url
+        from jarvis.tools.desktop_agent import DesktopAgent
 
-        url = search_results_url(q)
-        opened = vm.open_browser(url)
-        if not opened.ok:
-            return opened
-        return VmActionResult(
-            ok=True,
-            message=f"sandbox browser search: {q!r} ({opened.message})",
-            meta=dict(opened.meta),
-        )
+        agent = DesktopAgent(vm=vm, auto_start=False)
+        searched = agent._search_via_web_search(q)
+        first = agent._next_result_link()
+        if first:
+            opened = agent._open_in_browser(first)
+            return VmActionResult(
+                ok=opened.ok,
+                message=f"sandbox browser search: {q!r} ({opened.message})",
+                meta={**(searched.meta or {}), **(opened.meta or {})},
+            )
+        return searched
     return VmActionResult(
         ok=False,
         message=f"sandbox does not support host action {intent.action!r} yet",

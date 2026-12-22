@@ -165,7 +165,24 @@ def test_goal_loop_records_live_progress():
             return {"action": "done", "report": "done"}
         return planned.pop(0)
 
-    agent = DesktopAgent(vm=vm, see=_see, plan=plan, progress=store)
+    from jarvis.tools.web_search import WebSearchResult
+
+    def _search(query: str) -> WebSearchResult:
+        return WebSearchResult(
+            ok=True,
+            query=query,
+            summary="hits",
+            hits=[
+                {
+                    "title": "Marketing",
+                    "url": "https://example.com/marketing-guide",
+                    "snippet": "SEO",
+                }
+            ],
+            provider="searxng",
+        )
+
+    agent = DesktopAgent(vm=vm, see=_see, plan=plan, progress=store, web_search=_search)
     agent.cfg["browse_settle_sec"] = 0
     result = agent.run("research marketing strategies", goal=True)
     assert result.ok is True

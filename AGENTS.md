@@ -62,7 +62,7 @@ pytest
 | Lasting memory | `jarvis.core.memory.MemoryStore` | JSON under OS data dir (Windows `%LOCALAPPDATA%\\Jarvis\\memory.json`); durable facts only; `jarvis memory list/forget` |
 | Task progress | `jarvis.core.task_progress.TaskStore` | JSON `task.json` in the same data dir; live step / doing / recent actions until the sandbox goal finishes; HUD chip + Details; `jarvis task`; “how's it going” |
 | Web search | `jarvis.tools.web_search.WebSearchTool` | SearXNG `:8080` optional; DuckDuckGo HTML fallback |
-| Sandbox desktop | `jarvis.tools.desktop_agent.DesktopAgent` / `VmController` | Local model routes tasks; goal loop invents steps; Docker XFCE + Xvfb + noVNC `:6080`; host never hijacked |
+| Sandbox desktop | `jarvis.tools.desktop_agent.DesktopAgent` / `VmController` | Local model routes tasks; research uses `web_search` then opens result URLs in the VM; Chrome restore dialogs dismissed; Docker XFCE + Xvfb + noVNC `:6080`; host never hijacked |
 | Local (legacy VLM) | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` |
 | Grok (legacy vision) | `jarvis.routing.grok` | stub; real vision needs `XAI_API_KEY` (premium chat ≠ API) |
 | Specialist | `jarvis.specialists.*` / `jarvis.tools.*` | stubs until Phase 4 |

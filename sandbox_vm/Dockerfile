@@ -51,10 +51,10 @@ RUN wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-
 
 # Chrome in Docker needs --no-sandbox; keep "chromium" as the friendly name.
 RUN printf '%s\n' '#!/bin/sh' \
-      'exec /usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"' \
+      'exec /usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-session-crashed-bubble --hide-crash-restore-bubble --no-first-run --no-default-browser-check "$@"' \
       >/usr/local/bin/chromium \
     && printf '%s\n' '#!/bin/sh' \
-      'exec /usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"' \
+      'exec /usr/bin/google-chrome-stable --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-session-crashed-bubble --hide-crash-restore-bubble --no-first-run --no-default-browser-check "$@"' \
       >/usr/local/bin/google-chrome \
     && chmod +x /usr/local/bin/chromium /usr/local/bin/google-chrome
 

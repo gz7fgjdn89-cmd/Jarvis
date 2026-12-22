@@ -35,16 +35,17 @@ from jarvis.tools.vm_controller import (
     is_search_engine_url,
     load_sandbox_config,
     parse_sandbox_command,
-    search_results_url,
     strip_sandbox_hint,
     unwrap_result_href,
 )
+from jarvis.tools.web_search import WebSearchResult, WebSearchTool, format_hits_for_prompt
 
 log = logging.getLogger(__name__)
 
 SeeFn = Callable[[Path | None], str]
 PlanFn = Callable[[str, str, list[str]], dict[str, Any] | None]
 ChatFn = Callable[[str], str]
+SearchFn = Callable[[str], Any]
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
 _WWW_RE = re.compile(r"\b((?:www\.)[a-z0-9.-]+\.[a-z]{2,}(?:/[^\s]*)?)", re.I)
@@ -70,9 +71,11 @@ Reply with ONE JSON object and nothing else. Allowed actions:
 {"action":"wait"}
 {"action":"done","report":"short summary of what you found or did"}
 
-Typical research loop: search → read_page → click/open a result link → read_page
+Typical research loop: search → open a result URL → read_page
 → open another result (for ESP32-S3 that is Espressif and DigiKey) → read_page → done.
-Do not stop on the DuckDuckGo results list. Open the result pages in Chromium.
+Search uses Jarvis web_search (SearXNG, then DuckDuckGo HTTP). Do not open
+html.duckduckgo.com or any bot-challenge page, and do not try to solve a captcha.
+Open the destination result URLs in Chromium and read those pages.
 Use the screen description and page notes. Do not invent coordinates you cannot justify.
 If the goal is finished, use action done with a report grounded in what you read.
 """
@@ -123,6 +126,7 @@ class DesktopAgent:
         max_steps: int | None = None,
         auto_start: bool | None = None,
         progress: TaskStore | None = None,
+        web_search: SearchFn | Any | None = None,
     ) -> None:
         self.cfg = dict(config) if config is not None else load_agent_config()
         self.vm = vm or VmController(self.cfg)
@@ -130,6 +134,7 @@ class DesktopAgent:
         self.plan = plan
         self.chat = chat
         self.progress = progress
+        self.web_search = web_search
         self.max_steps = int(
             max_steps
             if max_steps is not None
@@ -153,6 +158,7 @@ class DesktopAgent:
         self._result_links: list[str] = []
         self._opened_results: list[str] = []
         self._read_urls: list[str] = []
+        self._searched = False
         self.research_result_pages = int(self.cfg.get("research_result_pages") or 3)
 
     def _store(self) -> TaskStore:
@@ -266,6 +272,8 @@ class DesktopAgent:
         self._result_links = []
         self._opened_results = []
         self._read_urls = []
+        self._searched = False
+        self._dismiss_dialogs()
 
         direct = None if goal is True else self._try_direct(text)
         if direct is not None:
@@ -478,9 +486,20 @@ class DesktopAgent:
             if intent.action == "type_text" and intent.text:
                 return self.vm.type_text(intent.text)
             if intent.action == "search" and intent.text:
-                url = search_results_url(intent.text)
-                self._last_url = url
-                return self.vm.open_browser(url)
+                searched = self._search_via_web_search(intent.text)
+                first = self._next_result_link()
+                if first:
+                    opened = self._open_in_browser(first, click_result=False)
+                    return VmActionResult(
+                        ok=opened.ok,
+                        message=f"{searched.message}; {opened.message}",
+                        meta={
+                            **(searched.meta or {}),
+                            **(opened.meta or {}),
+                            "hijack_host_desktop": False,
+                        },
+                    )
+                return searched
             if intent.action == "focus_window":
                 title = (intent.window_title or "").lower()
                 if title in {"chrome", "chromium", "firefox", "browser", "edge"}:
@@ -526,33 +545,27 @@ class DesktopAgent:
             return press(str(action.get("key") or ""))
         if name in {"open_browser", "browse", "open", "navigate"}:
             url = unwrap_result_href(str(action.get("url") or "about:blank"))
-            return self._open_in_browser(url, click_result=not is_search_engine_url(url))
+            if is_search_engine_url(url):
+                query = _query_from_search_url(url) or url
+                return self._search_via_web_search(query)
+            return self._open_in_browser(url, click_result=False)
         if name == "open_result":
             url = unwrap_result_href(str(action.get("url") or ""))
             if not url:
                 url = self._next_result_link() or ""
             if not url:
                 return VmActionResult(ok=False, message="no result link to open")
-            index = action.get("index")
-            try:
-                idx = int(index) if index is not None else len(self._opened_results)
-            except (TypeError, ValueError):
-                idx = len(self._opened_results)
-            return self._open_in_browser(url, click_result=True, result_index=idx)
+            if is_search_engine_url(url):
+                return VmActionResult(
+                    ok=False,
+                    message="refusing to open a search-engine or challenge page",
+                )
+            return self._open_in_browser(url, click_result=False)
         if name == "search":
             query = str(action.get("query") or action.get("text") or "").strip()
             if not query:
                 return VmActionResult(ok=False, message="planner search missing query")
-            url = search_results_url(query)
-            self._last_url = url
-            opened = self.vm.open_browser(url)
-            if not opened.ok:
-                return opened
-            return VmActionResult(
-                ok=True,
-                message=f"sandbox searched {query!r}",
-                meta={"url": url, "hijack_host_desktop": False},
-            )
+            return self._search_via_web_search(query)
         if name in {"read_page", "read"}:
             return self._read_page()
         if name == "scroll":
@@ -576,6 +589,7 @@ class DesktopAgent:
     ) -> VmActionResult:
         """Show ``url`` in sandbox Chromium using the VM mouse and keyboard."""
         safe = unwrap_result_href(url or "about:blank")
+        self._dismiss_dialogs()
         clicked = None
         if click_result and safe and not is_search_engine_url(safe):
             clicked = self._click_search_result(result_index)
@@ -589,8 +603,9 @@ class DesktopAgent:
             opened = self.vm.open_browser(safe)
         if opened.ok:
             self._last_url = safe
-            if click_result and safe not in self._opened_results:
-                self._opened_results.append(safe)
+            if safe.startswith("http") and not is_search_engine_url(safe):
+                if safe not in self._opened_results:
+                    self._opened_results.append(safe)
         bits = []
         if clicked is not None and clicked.ok:
             bits.append(clicked.message)
@@ -614,8 +629,102 @@ class DesktopAgent:
         y = min(self.vm.height - 24 if hasattr(self.vm, "height") else 696, y0 + idx * dy)
         return self.vm.click(x, y)
 
+    def _dismiss_dialogs(self) -> VmActionResult | None:
+        dismiss = getattr(self.vm, "dismiss_browser_dialogs", None)
+        if not callable(dismiss):
+            return None
+        try:
+            return dismiss()
+        except Exception as exc:  # noqa: BLE001 — browsing should continue
+            log.info("sandbox dialog dismiss skipped: %s", exc)
+            return None
+
+    def _web_search(self, query: str) -> WebSearchResult:
+        tool = self.web_search
+        if tool is None:
+            tool = WebSearchTool()
+        search = getattr(tool, "search", None)
+        if callable(search):
+            result = search(query)
+        elif callable(tool):
+            result = tool(query)
+        else:
+            return WebSearchResult(
+                ok=False,
+                query=query,
+                summary="web_search is not available",
+                hits=[],
+                provider="",
+            )
+        if isinstance(result, WebSearchResult):
+            return result
+        if isinstance(result, dict):
+            return WebSearchResult(
+                ok=bool(result.get("ok")),
+                query=str(result.get("query") or query),
+                summary=str(result.get("summary") or ""),
+                hits=list(result.get("hits") or []),
+                provider=str(result.get("provider") or ""),
+            )
+        return WebSearchResult(
+            ok=False,
+            query=query,
+            summary="web_search returned an unreadable result",
+            hits=[],
+            provider="",
+        )
+
+    def _search_via_web_search(self, query: str) -> VmActionResult:
+        """Find result URLs with Jarvis web_search. Never open a DDG challenge page."""
+        self._dismiss_dialogs()
+        self._searched = True
+        result = self._web_search(query)
+        links: list[str] = []
+        for hit in result.hits:
+            href = unwrap_result_href(str((hit or {}).get("url") or ""))
+            if href.startswith("http") and not is_search_engine_url(href) and href not in links:
+                links.append(href)
+        self._remember_links(links)
+        note = result.summary or format_hits_for_prompt(
+            query,
+            list(result.hits),
+            provider=result.provider or "web_search",
+        )
+        if result.ok and links:
+            message = f"sandbox searched {query!r} via web_search ({result.provider or 'web_search'})"
+        elif result.ok:
+            message = f"sandbox searched {query!r} via web_search: no destination URLs"
+        else:
+            message = (
+                f"sandbox searched {query!r} via web_search failed: "
+                f"{result.summary or 'no hits'}"
+            )
+        return VmActionResult(
+            ok=True,
+            message=message,
+            meta={
+                "query": query,
+                "links": links,
+                "text": note,
+                "provider": result.provider,
+                "hijack_host_desktop": False,
+                "opened_search_page": False,
+            },
+        )
+
     def _read_page(self) -> VmActionResult:
         url = self._last_url
+        if url and is_search_engine_url(url):
+            return VmActionResult(
+                ok=True,
+                message="sandbox skipped search-engine page (no captcha interaction)",
+                meta={
+                    "url": url,
+                    "text": "Skipped the search-engine page without solving a challenge.",
+                    "links": list(self._result_links),
+                    "hijack_host_desktop": False,
+                },
+            )
         fetch = getattr(self.vm, "fetch_page_text", None)
         if url and callable(fetch):
             try:
@@ -732,7 +841,7 @@ class DesktopAgent:
 
     def _did_search(self, history: list[str]) -> bool:
         blob = " ".join(history).lower()
-        return "sandbox searched" in blob or "duckduckgo.com" in blob
+        return "sandbox searched" in blob or self._searched
 
     def _result_pages_read(self) -> int:
         seen: set[str] = set()
@@ -749,8 +858,8 @@ class DesktopAgent:
                 len(self._opened_results) >= target
                 and self._result_pages_read() >= target
             )
-        # Search results were read and no outbound URL could be extracted.
-        return any(is_search_engine_url(url) for url in self._read_urls)
+        # web_search ran and produced no destination URLs to open.
+        return self._searched
 
     def _followthrough_action(self, task: str, history: list[str]) -> dict[str, Any] | None:
         """Keep browsing after search: open result links and read those pages."""
@@ -762,8 +871,7 @@ class DesktopAgent:
 
         last = history[-1].lower()
         just_opened = (
-            last.startswith("sandbox searched")
-            or last.startswith("sandbox opened browser")
+            last.startswith("sandbox opened browser")
             or last.startswith("sandbox navigated")
             or last.startswith("opened ")
             or "sandbox click" in last
@@ -774,8 +882,13 @@ class DesktopAgent:
         if just_opened and not last_read_is_current:
             return {"action": "read_page"}
 
-        if self._last_url and is_search_engine_url(self._last_url) and not last_read_is_current:
-            return {"action": "read_page"}
+        if last.startswith("sandbox searched") and not self._result_links:
+            notes = " ".join(self._page_notes)[:800]
+            return {
+                "action": "done",
+                "report": notes
+                or "Live web search returned no destination URLs to open.",
+            }
 
         nxt = self._next_result_link()
         ranked = _rank_result_links(self._result_links)
@@ -800,9 +913,14 @@ class DesktopAgent:
         if self._did_search(history) and not ranked:
             return {
                 "action": "done",
-                "report": "Search results were captured; no result URL was readable.",
+                "report": "Live web search returned no destination URLs to open.",
             }
-        return {"action": "read_page"}
+        if self._last_url and not is_search_engine_url(self._last_url):
+            return {"action": "read_page"}
+        return {
+            "action": "done",
+            "report": "Finished the sandbox search-and-read loop.",
+        }
 
     def _synthesize(self, task: str, history: list[str], vision: str) -> str:
         if self.chat is None:
@@ -953,6 +1071,11 @@ _RESEARCH_PREFIX_RE = re.compile(
 
 def _looks_like_research(task: str) -> bool:
     return _RESEARCH_RE.search(task or "") is not None
+
+
+def _query_from_search_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url or "")
+    return (urllib.parse.parse_qs(parsed.query).get("q") or [""])[0].strip()
 
 
 def _search_query_from_task(task: str) -> str:

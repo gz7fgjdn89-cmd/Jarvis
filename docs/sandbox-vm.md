@@ -25,7 +25,7 @@ Stop: `docker compose down` or `jarvis sandbox stop`.
 
 The **local Qwen2.5-7B dispatcher** decides whether a request needs the sandboxed desktop. Keyword and phrase lists are not the sandbox router. The user does **not** have to say “use your desktop” or “in sandbox”.
 
-Examples the model may send to the VM: `open chrome`, `browse to https://example.com`, `type "hello" in chrome`, and goals such as `research marketing strategies` or `research the ESP32-S3`. A research goal searches in sandbox Chromium, then uses the VM mouse and keyboard to open result pages (for example Espressif or DigiKey) and read them. Stopping on the DuckDuckGo results list is not enough.
+Examples the model may send to the VM: `open chrome`, `browse to https://example.com`, `type "hello" in chrome`, and goals such as `research marketing strategies` or `research the ESP32-S3`. A research goal uses Jarvis `web_search` (SearXNG, then DuckDuckGo HTTP) for destination URLs, dismisses Chrome restore/crash dialogs, then opens those result pages in sandbox Chromium (for example Espressif or DigiKey) and reads them. It does not open `html.duckduckgo.com` and does not solve a bot challenge.
 
 Stays off the sandbox: ordinary chat, a simple text lookup the model judges as Phase 2 web search, and explicit host asks (`what's on my screen?`, `type "hello" on my windows desktop`). Those host phrases are a **safety guard**, not the task router.
 
