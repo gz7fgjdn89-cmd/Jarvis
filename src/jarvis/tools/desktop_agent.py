@@ -27,9 +27,12 @@ from jarvis.tools.sandbox_route import extract_http_url, sandbox_unavailable_pro
 from jarvis.tools.vm_controller import (
     VmActionResult,
     VmController,
+    is_search_engine_url,
     load_sandbox_config,
     parse_sandbox_command,
+    search_results_url,
     strip_sandbox_hint,
+    unwrap_result_href,
 )
 
 log = logging.getLogger(__name__)
@@ -62,7 +65,9 @@ Reply with ONE JSON object and nothing else. Allowed actions:
 {"action":"wait"}
 {"action":"done","report":"short summary of what you found or did"}
 
-Typical research loop: search → read_page → open a result URL → read_page → done.
+Typical research loop: search → read_page → click/open a result link → read_page
+→ open another result (for ESP32-S3 that is Espressif and DigiKey) → read_page → done.
+Do not stop on the DuckDuckGo results list. Open the result pages in Chromium.
 Use the screen description and page notes. Do not invent coordinates you cannot justify.
 If the goal is finished, use action done with a report grounded in what you read.
 """
@@ -138,6 +143,10 @@ class DesktopAgent:
             self.watch_url = self.novnc_url
         self._last_url = ""
         self._page_notes: list[str] = []
+        self._result_links: list[str] = []
+        self._opened_results: list[str] = []
+        self._read_urls: list[str] = []
+        self.research_result_pages = int(self.cfg.get("research_result_pages") or 3)
 
     def run(self, task: str, *, goal: bool | None = None) -> DesktopAgentResult:
         """Execute ``task`` on the sandboxed desktop and report back."""
@@ -170,6 +179,9 @@ class DesktopAgent:
 
         self._last_url = ""
         self._page_notes = []
+        self._result_links = []
+        self._opened_results = []
+        self._read_urls = []
 
         direct = None if goal is True else self._try_direct(text)
         if direct is not None:
@@ -213,7 +225,11 @@ class DesktopAgent:
         budget = max(1, self.goal_max_steps)
         for _ in range(budget):
             action = self._plan(task, vision, history)
-            if not action:
+            name = str((action or {}).get("action") or "").strip().lower()
+            planner_stopped = (not action) or name in {"", "done", "stop", "report"}
+            if planner_stopped and self._needs_research_followthrough(task, history):
+                action = self._followthrough_action(task, history)
+            elif not action:
                 action = self._bootstrap_action(task, history)
             if not action:
                 break
@@ -227,10 +243,15 @@ class DesktopAgent:
             history.append(result.message)
             steps.append(result.message)
             acted = acted or result.ok
-            note = str((result.meta or {}).get("text") or "").strip()
-            if note:
-                self._page_notes.append(note[:2000])
-            if name in {"open_browser", "browse", "open", "search"}:
+            self._remember_page(result)
+            if name in {
+                "open_browser",
+                "browse",
+                "open",
+                "search",
+                "open_result",
+                "navigate",
+            }:
                 time.sleep(min(1.5, float(self.cfg.get("browse_settle_sec") or 1.0)))
             last_shot = self._screenshot()
             vision = self._observe(last_shot)
@@ -334,7 +355,7 @@ class DesktopAgent:
             if intent.action == "type_text" and intent.text:
                 return self.vm.type_text(intent.text)
             if intent.action == "search" and intent.text:
-                url = "https://duckduckgo.com/?q=" + urllib.parse.quote(intent.text)
+                url = search_results_url(intent.text)
                 self._last_url = url
                 return self.vm.open_browser(url)
             if intent.action == "focus_window":
@@ -380,15 +401,26 @@ class DesktopAgent:
             if not callable(press):
                 return VmActionResult(ok=False, message="press_key not supported")
             return press(str(action.get("key") or ""))
-        if name in {"open_browser", "browse", "open"}:
-            url = str(action.get("url") or "about:blank")
-            self._last_url = url
-            return self.vm.open_browser(url)
+        if name in {"open_browser", "browse", "open", "navigate"}:
+            url = unwrap_result_href(str(action.get("url") or "about:blank"))
+            return self._open_in_browser(url, click_result=not is_search_engine_url(url))
+        if name == "open_result":
+            url = unwrap_result_href(str(action.get("url") or ""))
+            if not url:
+                url = self._next_result_link() or ""
+            if not url:
+                return VmActionResult(ok=False, message="no result link to open")
+            index = action.get("index")
+            try:
+                idx = int(index) if index is not None else len(self._opened_results)
+            except (TypeError, ValueError):
+                idx = len(self._opened_results)
+            return self._open_in_browser(url, click_result=True, result_index=idx)
         if name == "search":
             query = str(action.get("query") or action.get("text") or "").strip()
             if not query:
                 return VmActionResult(ok=False, message="planner search missing query")
-            url = "https://duckduckgo.com/?q=" + urllib.parse.quote(query)
+            url = search_results_url(query)
             self._last_url = url
             opened = self.vm.open_browser(url)
             if not opened.ok:
@@ -412,11 +444,63 @@ class DesktopAgent:
             return self.vm.screenshot()
         return VmActionResult(ok=False, message=f"unknown planner action {name!r}")
 
+    def _open_in_browser(
+        self,
+        url: str,
+        *,
+        click_result: bool = False,
+        result_index: int = 0,
+    ) -> VmActionResult:
+        """Show ``url`` in sandbox Chromium using the VM mouse and keyboard."""
+        safe = unwrap_result_href(url or "about:blank")
+        clicked = None
+        if click_result and safe and not is_search_engine_url(safe):
+            clicked = self._click_search_result(result_index)
+        navigate = getattr(self.vm, "navigate", None)
+        opened: VmActionResult
+        if self._last_url and callable(navigate) and safe.startswith("http"):
+            opened = navigate(safe)
+            if not opened.ok:
+                opened = self.vm.open_browser(safe)
+        else:
+            opened = self.vm.open_browser(safe)
+        if opened.ok:
+            self._last_url = safe
+            if click_result and safe not in self._opened_results:
+                self._opened_results.append(safe)
+        bits = []
+        if clicked is not None and clicked.ok:
+            bits.append(clicked.message)
+        bits.append(opened.message)
+        return VmActionResult(
+            ok=opened.ok,
+            message="; ".join(bits),
+            meta={
+                "url": safe,
+                "hijack_host_desktop": False,
+                "clicked": bool(clicked and clicked.ok),
+            },
+        )
+
+    def _click_search_result(self, index: int) -> VmActionResult:
+        """Click the Nth organic result on the 1280x720 HTML results page."""
+        idx = max(0, int(index))
+        x = int(self.cfg.get("result_click_x") or 280)
+        y0 = int(self.cfg.get("result_click_y") or 236)
+        dy = int(self.cfg.get("result_click_dy") or 96)
+        y = min(self.vm.height - 24 if hasattr(self.vm, "height") else 696, y0 + idx * dy)
+        return self.vm.click(x, y)
+
     def _read_page(self) -> VmActionResult:
         url = self._last_url
         fetch = getattr(self.vm, "fetch_page_text", None)
         if url and callable(fetch):
-            result = fetch(url)
+            try:
+                result = fetch(url, max_links=16)
+            except TypeError:
+                result = fetch(url)
+            if not result.ok:
+                result = fetch(url)
             if result.ok:
                 return result
         shot = self._screenshot()
@@ -427,6 +511,39 @@ class DesktopAgent:
             path=shot.path,
             meta={"text": vision, "url": url, "hijack_host_desktop": False},
         )
+
+    def _remember_page(self, result: VmActionResult) -> None:
+        meta = result.meta or {}
+        note = str(meta.get("text") or "").strip()
+        if note:
+            self._page_notes.append(note[:2000])
+        url = str(meta.get("url") or self._last_url or "")
+        fetched = str(result.message or "").lower().startswith("sandbox read ") and (
+            "screen:" not in str(result.message or "").lower()
+        )
+        if fetched and url:
+            self._read_urls.append(url)
+        links = list(meta.get("links") or [])
+        if note:
+            links.extend(_HREF_RE.findall(note))
+        self._remember_links(links)
+
+    def _remember_links(self, links: list[str]) -> None:
+        for raw in links:
+            href = unwrap_result_href(str(raw).rstrip(").,;]"))
+            if not href.startswith("http"):
+                continue
+            if is_search_engine_url(href):
+                continue
+            if href not in self._result_links:
+                self._result_links.append(href)
+
+    def _next_result_link(self) -> str | None:
+        ranked = _rank_result_links(self._result_links)
+        for href in ranked:
+            if href not in self._opened_results:
+                return href
+        return _first_result_link(self._page_notes, self._last_url, skip=self._opened_results)
 
     def _screenshot(self) -> VmActionResult:
         try:
@@ -451,6 +568,8 @@ class DesktopAgent:
         bits = [vision] if vision else []
         if self._last_url:
             bits.append(f"Current URL: {self._last_url}")
+        if self._result_links:
+            bits.append("Result links:\n" + "\n".join(self._result_links[:8]))
         if self._page_notes:
             bits.append("Page notes:\n" + "\n---\n".join(self._page_notes[-3:]))
         return "\n".join(bits)
@@ -475,45 +594,92 @@ class DesktopAgent:
     def _bootstrap_action(self, task: str, history: list[str]) -> dict[str, Any] | None:
         """Limited canned loop when the local planner is missing or unreadable.
 
-        This is not Grok Bot computer-use. It can search, read, open the first
-        result link, read again, then stop.
+        This is not Grok Bot computer-use. It searches, opens result pages with
+        the sandbox mouse/keyboard, reads them, then stops.
         """
+        return self._followthrough_action(task, history)
+
+    def _needs_research_followthrough(self, task: str, history: list[str]) -> bool:
+        """True when a research/search goal stopped on the results list."""
+        if self._followthrough_complete():
+            return False
+        if _looks_like_research(task):
+            return True
+        return self._did_search(history)
+
+    def _did_search(self, history: list[str]) -> bool:
+        blob = " ".join(history).lower()
+        return "sandbox searched" in blob or "duckduckgo.com" in blob
+
+    def _result_pages_read(self) -> int:
+        seen: set[str] = set()
+        for url in self._read_urls:
+            if url and not is_search_engine_url(url):
+                seen.add(url.rstrip("/"))
+        return len(seen)
+
+    def _followthrough_complete(self) -> bool:
+        ranked = _rank_result_links(self._result_links)
+        if ranked:
+            target = min(self.research_result_pages, len(ranked))
+            return (
+                len(self._opened_results) >= target
+                and self._result_pages_read() >= target
+            )
+        # Search results were read and no outbound URL could be extracted.
+        return any(is_search_engine_url(url) for url in self._read_urls)
+
+    def _followthrough_action(self, task: str, history: list[str]) -> dict[str, Any] | None:
+        """Keep browsing after search: open result links and read those pages."""
         if not history:
             url = _task_url(task)
             if url:
                 return {"action": "open_browser", "url": url}
-            return {"action": "search", "query": task}
+            return {"action": "search", "query": _search_query_from_task(task)}
+
         last = history[-1].lower()
-        reads = sum(1 for h in history if h.lower().startswith("sandbox read"))
-        opened_result = any(
-            (
-                h.lower().startswith("sandbox opened browser")
-                or h.lower().startswith("opened ")
-            )
-            and "duckduckgo.com" not in h.lower()
-            for h in history
+        just_opened = (
+            last.startswith("sandbox searched")
+            or last.startswith("sandbox opened browser")
+            or last.startswith("sandbox navigated")
+            or last.startswith("opened ")
+            or "sandbox click" in last
         )
-        searched = last.startswith("sandbox searched") or (
-            last.startswith("opened ") and "duckduckgo.com" in last
+        last_read_is_current = bool(self._read_urls) and (
+            self._read_urls[-1].rstrip("/") == (self._last_url or "").rstrip("/")
         )
-        opened_page = last.startswith("opened ") or last.startswith("sandbox opened browser")
-        if searched or opened_page:
+        if just_opened and not last_read_is_current:
             return {"action": "read_page"}
-        if reads == 1 and not opened_result:
-            link = _first_result_link(self._page_notes, self._last_url)
-            if link:
-                return {"action": "open_browser", "url": link}
+
+        if self._last_url and is_search_engine_url(self._last_url) and not last_read_is_current:
+            return {"action": "read_page"}
+
+        nxt = self._next_result_link()
+        ranked = _rank_result_links(self._result_links)
+        target = min(self.research_result_pages, len(ranked)) if ranked else 0
+        if nxt and len(self._opened_results) < max(target, 1):
+            return {
+                "action": "open_result",
+                "url": nxt,
+                "index": len(self._opened_results),
+            }
+
+        if self._opened_results and not last_read_is_current:
+            return {"action": "read_page"}
+
+        if self._followthrough_complete():
+            notes = " ".join(self._page_notes)[:800]
+            return {
+                "action": "done",
+                "report": notes or "Finished the sandbox search-and-read loop.",
+            }
+
+        if self._did_search(history) and not ranked:
             return {
                 "action": "done",
                 "report": "Search results were captured; no result URL was readable.",
             }
-        if opened_result and reads < 2:
-            return {"action": "read_page"}
-        notes = " ".join(self._page_notes)[:800]
-        return {
-            "action": "done",
-            "report": notes or "Finished the sandbox search-and-read loop.",
-        }
+        return {"action": "read_page"}
 
     def _synthesize(self, task: str, history: list[str], vision: str) -> str:
         if self.chat is None:
@@ -590,17 +756,59 @@ def _task_url(task: str) -> str | None:
     return None
 
 
-def _first_result_link(notes: list[str], current_url: str) -> str | None:
+def _first_result_link(
+    notes: list[str],
+    current_url: str,
+    *,
+    skip: list[str] | None = None,
+) -> str | None:
     blob = "\n".join(notes)
+    skipped = {item.rstrip("/") for item in (skip or [])}
     for match in _HREF_RE.finditer(blob):
-        href = match.group(0).rstrip(").,;]")
-        lowered = href.lower()
-        if "duckduckgo.com" in lowered:
+        href = unwrap_result_href(match.group(0).rstrip(").,;]"))
+        if not href.startswith("http"):
+            continue
+        if is_search_engine_url(href):
             continue
         if current_url and href.rstrip("/") == current_url.rstrip("/"):
             continue
+        if href.rstrip("/") in skipped:
+            continue
         return href
     return None
+
+
+def _rank_result_links(links: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for raw in links:
+        href = unwrap_result_href(raw)
+        if not href.startswith("http") or is_search_engine_url(href):
+            continue
+        if href not in cleaned:
+            cleaned.append(href)
+    htmlish = [href for href in cleaned if not href.lower().split("?", 1)[0].endswith(".pdf")]
+    return htmlish or cleaned
+
+
+_RESEARCH_RE = re.compile(
+    r"\b(?:research|investigate|look\s+into|find\s+out(?:\s+about)?|learn\s+about)\b",
+    re.I,
+)
+_RESEARCH_PREFIX_RE = re.compile(
+    r"^(?:please\s+)?(?:research|investigate|look\s+into|find\s+out(?:\s+about)?|"
+    r"learn\s+about)\s+(?:the\s+)?",
+    re.I,
+)
+
+
+def _looks_like_research(task: str) -> bool:
+    return _RESEARCH_RE.search(task or "") is not None
+
+
+def _search_query_from_task(task: str) -> str:
+    text = (task or "").strip()
+    stripped = _RESEARCH_PREFIX_RE.sub("", text).strip(" .?!")
+    return stripped or text
 
 
 def parse_planner_json(raw: str) -> dict[str, Any] | None:

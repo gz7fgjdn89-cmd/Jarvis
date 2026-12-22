@@ -12,7 +12,10 @@ from jarvis.tools.vm_controller import (
     VmController,
     load_sandbox_config,
     parse_sandbox_command,
+    readable_fetch_url,
+    search_results_url,
     strip_sandbox_hint,
+    unwrap_result_href,
     wants_sandbox,
 )
 
@@ -260,6 +263,86 @@ def test_ensure_ready_starts_when_down(tmp_path: Path):
     result = vm.ensure_ready(auto_start=True, wait_sec=0)
     assert result.ok is True
     assert any("compose" in c and "up" in c for c in runner.calls)
+
+
+def test_unwrap_ddg_redirect_and_html_search_url():
+    wrapped = (
+        "//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.espressif.com%2Fen%2Fproducts%2Fsocs%2Fesp32-s3%2F"
+        "&rut=abc"
+    )
+    assert unwrap_result_href(wrapped) == "https://www.espressif.com/en/products/socs/esp32-s3/"
+    js = "https://duckduckgo.com/?q=ESP32-S3"
+    assert readable_fetch_url(js).startswith("https://html.duckduckgo.com/html/?")
+    assert "ESP32-S3" in search_results_url("ESP32-S3")
+    assert "html.duckduckgo.com" in search_results_url("ESP32-S3")
+
+
+def test_navigate_uses_sandbox_keyboard(tmp_path: Path):
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),  # focus status inspect
+            _proc(""),  # focus xdpyinfo
+            _proc(""),  # focus xdotool
+            _proc("true\n"),  # ctrl+l status inspect
+            _proc(""),  # ctrl+l xdpyinfo
+            _proc(""),  # ctrl+l exec
+            _proc("true\n"),  # type status inspect
+            _proc(""),  # type xdpyinfo
+            _proc(""),  # type exec
+            _proc("true\n"),  # Return status inspect
+            _proc(""),  # Return xdpyinfo
+            _proc(""),  # Return exec
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.navigate("https://www.espressif.com/en/products/socs/esp32-s3/")
+    assert result.ok is True
+    assert result.meta["hijack_host_desktop"] is False
+    assert result.meta.get("via") == "keyboard"
+    flat = " ".join(" ".join(c) for c in runner.calls)
+    assert "xdotool" in flat
+    assert "ctrl+l" in flat
+    assert "pyautogui" not in flat
+
+
+def test_fetch_page_text_reads_html_ddg_inside_container(tmp_path: Path):
+    stdout = (
+        "LINKS:\n"
+        "https://www.espressif.com/en/products/socs/esp32-s3/\n"
+        "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445\n"
+        "TEXT:\n"
+        "ESP32-S3 product page and DigiKey listing.\n"
+    )
+    runner = _FakeRunner(
+        [
+            _proc("true\n"),
+            _proc(""),
+            _proc(stdout),
+        ]
+    )
+    vm = VmController(
+        config={"hijack_host_desktop": False, "compose_dir": "."},
+        repo=tmp_path,
+        runner=runner,
+        which=lambda _n: "docker",
+        start_settle_sec=0,
+    )
+    result = vm.fetch_page_text("https://duckduckgo.com/?q=ESP32-S3")
+    assert result.ok is True
+    assert "https://www.espressif.com/en/products/socs/esp32-s3/" in result.meta["links"]
+    assert "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445" in result.meta["links"]
+    exec_call = runner.calls[-1]
+    joined = " ".join(exec_call)
+    assert "html.duckduckgo.com" in joined
+    assert "JarvisSandbox" not in joined
+    assert "Chrome/122" in joined
+    assert result.meta["hijack_host_desktop"] is False
 
 
 def test_open_browser_rejects_bad_url(tmp_path: Path):

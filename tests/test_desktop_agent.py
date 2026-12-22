@@ -67,7 +67,11 @@ class _FakeVm(VmController):
 
     def open_browser(self, url: str = "about:blank") -> VmActionResult:
         self.calls.append(("open_browser", url))
-        return VmActionResult(ok=True, message=f"opened {url}")
+        return VmActionResult(ok=True, message=f"sandbox opened browser → {url}")
+
+    def navigate(self, url: str) -> VmActionResult:
+        self.calls.append(("navigate", url))
+        return VmActionResult(ok=True, message=f"sandbox navigated → {url}")
 
     def fetch_page_text(self, url: str, **_kwargs) -> VmActionResult:
         self.calls.append(("fetch_page_text", url))
@@ -217,7 +221,7 @@ def test_goal_research_invents_search_read_steps():
     assert result.goal is True
     assert result.hijack_host_desktop is False
     assert any(c[0] == "open_browser" and "duckduckgo.com" in str(c[1]) for c in vm.calls)
-    assert ("open_browser", "https://example.com/marketing-guide") in vm.calls
+    assert _opened_url(vm, "https://example.com/marketing-guide")
     assert any(c[0] == "fetch_page_text" for c in vm.calls)
     assert "Windows mouse was not moved" in result.text
     assert "6080" in result.text
@@ -231,7 +235,8 @@ def test_goal_bootstrap_without_planner_searches_and_reads():
     assert result.ok is True
     assert any(c[0] == "open_browser" and "duckduckgo.com" in str(c[1]) for c in vm.calls)
     assert any(c[0] == "fetch_page_text" for c in vm.calls)
-    assert ("open_browser", "https://example.com/marketing-guide") in vm.calls
+    assert _opened_url(vm, "https://example.com/marketing-guide")
+    assert any(c[0] == "click" for c in vm.calls)
     assert "Windows mouse was not moved" in result.text
 
 
@@ -269,6 +274,101 @@ def test_hud_research_goal_uses_sandbox_not_host():
     assert result["hijack_host_desktop"] is False
     assert bridge._pending_desktop is None
     assert any(c[0] == "open_browser" for c in vm.calls)
+
+
+def _opened_url(vm: _FakeVm, url: str) -> bool:
+    return ("navigate", url) in vm.calls or ("open_browser", url) in vm.calls
+
+
+class _JsShellVm(_FakeVm):
+    """DuckDuckGo JS results page: visible hits, but page text has no destination URLs."""
+
+    def fetch_page_text(self, url: str, **_kwargs) -> VmActionResult:
+        self.calls.append(("fetch_page_text", url))
+        if "duckduckgo.com" in url:
+            text = (
+                "ESP32-S3 at DuckDuckGo. "
+                "https://links.duckduckgo.com/d.js?q=ESP32-S3"
+            )
+            links = [
+                "//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.espressif.com%2Fen%2Fproducts%2Fsocs%2Fesp32-s3%2F",
+                "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445",
+            ]
+        elif "espressif.com" in url:
+            text = "ESP32-S3 is a dual-core Wi-Fi and Bluetooth MCU from Espressif."
+            links = []
+        else:
+            text = "DigiKey lists ESP32-S3 chips, modules, and stock."
+            links = []
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox read {url}",
+            meta={"url": url, "text": text, "links": links, "hijack_host_desktop": False},
+        )
+
+
+def test_research_esp32_opens_espressif_and_digikey():
+    vm = _JsShellVm()
+    agent = DesktopAgent(
+        vm=vm,
+        see=_see,
+        auto_start=True,
+        config={
+            "hijack_host_desktop": False,
+            "browse_settle_sec": 0,
+            "goal_max_steps": 16,
+            "research_result_pages": 2,
+        },
+    )
+    result = agent.run("research the ESP32-S3", goal=True)
+    assert result.ok is True
+    assert result.goal is True
+    assert result.hijack_host_desktop is False
+    assert any(c[0] == "open_browser" and "duckduckgo.com" in str(c[1]) for c in vm.calls)
+    assert _opened_url(vm, "https://www.espressif.com/en/products/socs/esp32-s3/")
+    assert _opened_url(
+        vm,
+        "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445",
+    )
+    reads = [c[1] for c in vm.calls if c[0] == "fetch_page_text"]
+    assert any("espressif.com" in url for url in reads)
+    assert any("digikey.com" in url for url in reads)
+    assert any(c[0] == "click" for c in vm.calls)
+    assert any(c[0] == "navigate" for c in vm.calls)
+    assert "Windows mouse was not moved" in result.text
+    assert "6080" in result.text
+    flat = " ".join(str(c) for c in vm.calls)
+    assert "pyautogui" not in flat
+
+
+def test_research_followthrough_when_planner_stops_on_results():
+    vm = _JsShellVm()
+
+    def plan(_task, _vision, history):
+        if not history:
+            return {"action": "search", "query": "ESP32-S3"}
+        return {"action": "done", "report": "Looked at the DuckDuckGo results."}
+
+    agent = DesktopAgent(
+        vm=vm,
+        see=_see,
+        plan=plan,
+        config={
+            "hijack_host_desktop": False,
+            "browse_settle_sec": 0,
+            "goal_max_steps": 16,
+            "research_result_pages": 2,
+        },
+    )
+    result = agent.run("research the ESP32-S3", goal=True)
+    assert result.ok is True
+    assert _opened_url(vm, "https://www.espressif.com/en/products/socs/esp32-s3/")
+    assert _opened_url(
+        vm,
+        "https://www.digikey.com/en/products/detail/espressif-systems/ESP32-S3/15822445",
+    )
+    assert any("espressif.com" in str(c) for c in vm.calls if c[0] == "fetch_page_text")
+    assert "Windows mouse was not moved" in result.text
 
 
 def test_hud_my_screen_still_legacy_describe():

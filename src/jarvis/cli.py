@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import urllib.parse
 from typing import Any
 
 from jarvis.arm.sim import SimulatedArm
@@ -240,7 +239,9 @@ def _vm_from_desktop_intent(vm: VmController, intent: Any) -> VmActionResult:
     if intent.action == "search":
         # Open Chromium to a search URL inside the VM — never host Chrome.
         q = (intent.text or "").strip()
-        url = "https://duckduckgo.com/?q=" + urllib.parse.quote(q)
+        from jarvis.tools.vm_controller import search_results_url
+
+        url = search_results_url(q)
         opened = vm.open_browser(url)
         if not opened.ok:
             return opened

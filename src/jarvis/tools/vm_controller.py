@@ -7,12 +7,14 @@ display inside the container. The host Windows desktop is never hijacked.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
 import shutil
 import subprocess
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -27,6 +29,20 @@ _DEFAULT_DISPLAY = ":99"
 _DEFAULT_NOVNC = "http://127.0.0.1:6080"
 _DEFAULT_COMPOSE_DIR = "sandbox_vm"
 _DEFAULT_RESOLUTION = (1280, 720)
+
+# urllib inside the sandbox must look like Chromium. A bot UA gets a DDG challenge
+# or the JavaScript results shell, which has no outbound result hrefs.
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
+_DDG_JS_HOSTS = frozenset({"duckduckgo.com", "www.duckduckgo.com"})
+_SKIP_RESULT_HOST_PARTS = (
+    "duckduckgo.com",
+    "duck.com",
+    "google.com",
+    "gstatic.com",
+)
 
 
 @dataclass(frozen=True)
@@ -498,6 +514,84 @@ class VmController:
             meta={"url": safe, "hijack_host_desktop": False},
         )
 
+    def focus_browser(self) -> VmActionResult:
+        """Raise the sandbox Chromium window. Host mouse is never used."""
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing focus: hijack_host_desktop is enabled (must be false)",
+            )
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message)
+        script = (
+            f"export DISPLAY={shlex_quote(self.display)}; "
+            "wid=$(xdotool search --onlyvisible --class 'Google-chrome' 2>/dev/null | tail -n 1); "
+            "if [ -z \"$wid\" ]; then wid=$(xdotool search --onlyvisible --class 'Chromium' 2>/dev/null | tail -n 1); fi; "
+            "if [ -z \"$wid\" ]; then wid=$(xdotool search --onlyvisible --name 'Chrome' 2>/dev/null | tail -n 1); fi; "
+            "if [ -z \"$wid\" ]; then echo 'no browser window' >&2; exit 2; fi; "
+            "xdotool windowactivate --sync \"$wid\" windowfocus --sync \"$wid\""
+        )
+        argv = self._exec_argv("bash", "-lc", script)
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox focus_browser")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox focus_browser failed: {err[:500]}",
+            )
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox focused browser on {self.display}",
+            meta={"hijack_host_desktop": False},
+        )
+
+    def navigate(self, url: str) -> VmActionResult:
+        """Open ``url`` in the existing sandbox Chromium via keyboard.
+
+        Uses xdotool Ctrl+L, type, Return on the virtual display. Does not
+        spawn a second Chrome and never touches the Windows mouse.
+        """
+        if self._cfg.get("hijack_host_desktop") is True:
+            return VmActionResult(
+                ok=False,
+                message="refusing navigate: hijack_host_desktop is enabled (must be false)",
+            )
+        safe = unwrap_result_href(url or "")
+        if not re.match(r"^https?://", safe, re.I):
+            return VmActionResult(
+                ok=False,
+                message="navigate: only http(s) URLs allowed",
+            )
+        focused = self.focus_browser()
+        if not focused.ok:
+            launched = self.open_browser(safe)
+            if launched.ok:
+                return VmActionResult(
+                    ok=True,
+                    message=f"sandbox opened browser → {safe}",
+                    meta={"url": safe, "hijack_host_desktop": False, "via": "open_browser"},
+                )
+            return focused
+        keyed = self.press_key("ctrl+l")
+        if not keyed.ok:
+            return keyed
+        typed = self.type_text(safe)
+        if not typed.ok:
+            return typed
+        entered = self.press_key("Return")
+        if not entered.ok:
+            return entered
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox navigated → {safe}",
+            meta={"url": safe, "hijack_host_desktop": False, "via": "keyboard"},
+        )
+
     def fetch_page_text(
         self,
         url: str,
@@ -519,37 +613,20 @@ class VmController:
                 ok=False,
                 message="fetch_page_text: only http(s) URLs allowed",
             )
+        fetch_url = readable_fetch_url(safe)
+        fallback = ddg_lite_fallback_url(safe) or ddg_lite_fallback_url(fetch_url)
         limit = max(200, min(int(max_chars), 8000))
         link_n = max(0, min(int(max_links), 20))
         # Inline script: sandbox image already has python3. No host network fetch.
-        script = (
-            "import html, re, sys, urllib.request\n"
-            "url, limit, nlinks = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])\n"
-            "req = urllib.request.Request(url, headers={'User-Agent': 'JarvisSandbox/1.0'})\n"
-            "raw = urllib.request.urlopen(req, timeout=12).read().decode('utf-8', 'replace')\n"
-            "hrefs = re.findall(r'href=[\"\\'](https?://[^\"\\']+)', raw, flags=re.I)\n"
-            "clean = re.sub(r'(?is)<(script|style|noscript).*?>.*?</\\1>', ' ', raw)\n"
-            "text = html.unescape(re.sub(r'(?s)<[^>]+>', ' ', clean))\n"
-            "text = re.sub(r'\\s+', ' ', text).strip()\n"
-            "print('LINKS:')\n"
-            "seen = set()\n"
-            "for href in hrefs:\n"
-            "    if href in seen:\n"
-            "        continue\n"
-            "    seen.add(href)\n"
-            "    print(href)\n"
-            "    if len(seen) >= nlinks:\n"
-            "        break\n"
-            "print('TEXT:')\n"
-            "print(text[:limit])\n"
-        )
         argv = self._exec_argv(
             "python3",
             "-c",
-            script,
-            safe,
+            _FETCH_PAGE_SCRIPT,
+            fetch_url,
             str(limit),
             str(link_n),
+            fallback,
+            _BROWSER_UA,
         )
         if argv is None:
             return VmActionResult(ok=False, message="docker not found on PATH")
@@ -570,8 +647,8 @@ class VmController:
             text = tail.strip()
             if "LINKS:" in head:
                 for line in head.split("LINKS:", 1)[1].splitlines():
-                    href = line.strip()
-                    if href.startswith("http"):
+                    href = unwrap_result_href(line.strip())
+                    if href.startswith("http") and href not in links:
                         links.append(href)
         preview = text if len(text) <= 80 else text[:77] + "..."
         return VmActionResult(
@@ -579,6 +656,7 @@ class VmController:
             message=f"sandbox read {safe}: {preview!r}",
             meta={
                 "url": safe,
+                "fetch_url": fetch_url,
                 "text": text[:limit],
                 "links": links,
                 "hijack_host_desktop": False,
@@ -738,6 +816,119 @@ def shlex_quote(value: str) -> str:
     import shlex
 
     return shlex.quote(value)
+
+
+def unwrap_result_href(href: str) -> str:
+    """Turn a DuckDuckGo redirect or protocol-relative href into a destination URL."""
+    raw = html.unescape((href or "").strip())
+    if not raw:
+        return ""
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    if "uddg=" in raw:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else "https:" + raw)
+        qs = urllib.parse.parse_qs(parsed.query)
+        dest = (qs.get("uddg") or [""])[0]
+        if dest:
+            return urllib.parse.unquote(dest)
+    return raw
+
+
+def readable_fetch_url(url: str) -> str:
+    """Map a JS DuckDuckGo results URL to the HTML results page urllib can parse."""
+    raw = (url or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.netloc or "").lower()
+    if host in _DDG_JS_HOSTS:
+        query = urllib.parse.parse_qs(parsed.query).get("q", [""])[0].strip()
+        if query:
+            return "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    return raw
+
+
+def ddg_lite_fallback_url(url: str) -> str:
+    """Lite DDG results URL used when the HTML endpoint challenges the sandbox."""
+    raw = (url or "").strip()
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.netloc or "").lower()
+    query = urllib.parse.parse_qs(parsed.query).get("q", [""])[0].strip()
+    if not query:
+        return ""
+    if "duckduckgo.com" in host:
+        return "https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query})
+    return ""
+
+
+def is_search_engine_url(url: str) -> bool:
+    host = urllib.parse.urlparse(url or "").netloc.lower()
+    return any(part in host for part in _SKIP_RESULT_HOST_PARTS)
+
+
+def search_results_url(query: str) -> str:
+    """HTML DuckDuckGo results Chromium can show and urllib can read."""
+    q = (query or "").strip()
+    return "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": q})
+
+
+_FETCH_PAGE_SCRIPT = r"""
+import html, re, sys, urllib.parse, urllib.request
+
+url, limit, nlinks, fallback, ua = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+
+def fetch(target):
+    req = urllib.request.Request(
+        target,
+        headers={
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    return urllib.request.urlopen(req, timeout=12).read().decode("utf-8", "replace")
+
+def challenged(raw):
+    lower = raw.lower()
+    return "bots use duckduckgo too" in lower or "anomaly-modal" in lower
+
+def unwrap(href):
+    href = html.unescape((href or "").strip())
+    if href.startswith("//"):
+        href = "https:" + href
+    if "uddg=" in href:
+        parsed = urllib.parse.urlparse(href if "://" in href else "https:" + href)
+        qs = urllib.parse.parse_qs(parsed.query)
+        dest = (qs.get("uddg") or [""])[0]
+        if dest:
+            return urllib.parse.unquote(dest)
+    return href
+
+raw = fetch(url)
+if challenged(raw) and fallback:
+    raw = fetch(fallback)
+    url = fallback
+
+hrefs = re.findall(r'''href=["']([^"']+)''', raw, flags=re.I)
+clean = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", raw)
+text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", clean))
+text = re.sub(r"\s+", " ", text).strip()
+print("LINKS:")
+seen = set()
+for href in hrefs:
+    dest = unwrap(href)
+    if not dest.startswith("http"):
+        continue
+    host = urllib.parse.urlparse(dest).netloc.lower()
+    if "duckduckgo.com" in host or host.endswith("duck.com"):
+        continue
+    if dest in seen:
+        continue
+    seen.add(dest)
+    print(dest)
+    if len(seen) >= nlinks:
+        break
+print("TEXT:")
+print(text[:limit])
+"""
 
 
 # ---------------------------------------------------------------------------
