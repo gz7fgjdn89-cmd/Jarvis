@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.config import repo_root
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ def ensure_windows_speech_deps(
         capture_output=True,
         text=True,
         check=False,
+        **hidden_subprocess_kwargs(),
     )
     still = missing_speech_modules()
     if proc.returncode != 0 or still:

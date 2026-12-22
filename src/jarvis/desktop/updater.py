@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from jarvis.config import repo_root
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ def _default_run(cmd: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[s
         text=True,
         check=False,
         env=env,
+        **hidden_subprocess_kwargs(),
     )
 
 
@@ -412,11 +414,9 @@ def schedule_ui_restart(delay_sec: float = 0.8) -> None:
         env = ensure_git_on_path()
         env.setdefault("PYTHONUTF8", "1")
         env.setdefault("PYTHONUNBUFFERED", "1")
-        creationflags = 0
-        if sys.platform == "win32":
-            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
-                subprocess, "DETACHED_PROCESS", 0x00000008
-            )
+        # CREATE_NO_WINDOW so the restart helper does not flash a cmd console
+        # from pythonw; DETACHED so it survives this process exiting.
+        popen_hide = hidden_subprocess_kwargs(detached=sys.platform == "win32")
 
         log_dir = root / "out"
         try:
@@ -445,9 +445,9 @@ def schedule_ui_restart(delay_sec: float = 0.8) -> None:
                     stdout=log_fh,
                     stderr=log_fh,
                     stdin=subprocess.DEVNULL,
-                    creationflags=creationflags,
                     env=env,
                     close_fds=True,
+                    **popen_hide,
                 )
             else:
                 # POSIX: wait for our PID, then relaunch (no second concurrent HUD).

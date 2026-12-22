@@ -12,6 +12,7 @@ from typing import Any
 
 from jarvis.core.orchestrator import load_models_config
 from jarvis.routing.vision_http import http_get_json
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 
 @dataclass
@@ -140,6 +141,7 @@ def _vulkan_notes() -> list[str]:
                 text=True,
                 timeout=15,
                 check=False,
+                **hidden_subprocess_kwargs(),
             )
             out = (proc.stdout or "") + (proc.stderr or "")
             if "AMD" in out or "Radeon" in out or "5700" in out:

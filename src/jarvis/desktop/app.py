@@ -10,6 +10,7 @@ from pathlib import Path
 from jarvis import __version__ as jarvis_version
 from jarvis.config import repo_root
 from jarvis.desktop.bridge import FULL_H, FULL_W, JarvisBridge
+from jarvis.win_subprocess import hidden_subprocess_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ def _git_head(root: Path) -> str:
             text=True,
             check=False,
             timeout=3,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip()
