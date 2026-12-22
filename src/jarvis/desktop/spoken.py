@@ -37,6 +37,8 @@ _STATUS_CUES: dict[str, str] = {
     "Checking updates…": "Checking for updates.",
     "Confirm action": "Confirm when ready.",
     "Memory…": "Memory updated.",
+    "Working…": "Still working.",
+    "Task done": "That task is finished.",
 }
 
 _META_LINE = re.compile(
@@ -55,6 +57,8 @@ def spoken_status_cue(status: str | None) -> str:
     # Watching «Window»… → Watching.
     if text.startswith("Watching"):
         return "Watching."
+    if text.startswith("Working"):
+        return "Still working."
     return ""
 
 

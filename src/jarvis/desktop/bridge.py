@@ -9,6 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from jarvis.capture.screen import build_capture_provider, target_from_config
 from jarvis.config import load_configs
+from jarvis.core.task_progress import (
+    TaskSnapshot,
+    get_task_store,
+    looks_like_task_status_ask,
+)
 from jarvis.desktop.action_queue import ActionQueue
 from jarvis.desktop.automation import DesktopAutomation
 from jarvis.desktop.intent import (
@@ -137,6 +142,7 @@ class JarvisBridge:
         self._js_eval_worker.start()
         self.status.on_change(self._push_status)
         self.status.set("Idle")
+        get_task_store().on_change(self._on_task_progress)
 
     def _vm_controller(self) -> VmController:
         if self._vm is None:
@@ -290,6 +296,16 @@ class JarvisBridge:
 
     def get_status(self) -> str:
         return self.status.text
+
+    def get_task_progress(self) -> dict[str, Any]:
+        """Live sandbox/goal task snapshot for the HUD panel and status asks."""
+        snap = get_task_store().snapshot()
+        return snap.as_dict()
+
+    def _on_task_progress(self, snap: TaskSnapshot) -> None:
+        if snap.is_active:
+            self.status.set(snap.status_line())
+        self._push_js("jarvisOnTaskProgress", snap.as_dict())
 
     def set_status(self, text: str) -> str:
         self.status.set(text)
@@ -718,6 +734,9 @@ class JarvisBridge:
             return "Memory…"
         if intent == "desktop":
             return "On sandbox…"
+        if intent == "task_status":
+            snap = get_task_store().snapshot()
+            return snap.status_line() if snap.has_task else "Idle"
         return "Thinking…"
 
     def _run_brain_turn(self, user_text: str) -> dict[str, Any]:
@@ -771,6 +790,23 @@ class JarvisBridge:
         if looks_like_memory_command(user_text):
             return self._run_brain_turn(user_text)
 
+        if looks_like_task_status_ask(user_text):
+            return self._run_task_status_turn(user_text)
+
+        snap = get_task_store().snapshot()
+        if snap.is_active:
+            # Keep the in-flight goal; do not start over or forget it.
+            if snap.goal and user_text.strip().lower() == snap.goal.strip().lower():
+                return self._busy_task_reply(snap)
+            if wants_sandbox(user_text) or parse_sandbox_command(user_text):
+                control = parse_sandbox_command(user_text)
+                if control not in {"start", "stop", "status"}:
+                    return self._busy_task_reply(snap)
+            else:
+                decision = self._reason_sandbox(user_text)
+                if decision.use_sandbox:
+                    return self._busy_task_reply(snap)
+
         # Phase 3: sandbox operator commands, or local-model task routing.
         # Never the host mouse. Keyword lists are not the sandbox router.
         if wants_sandbox(user_text) or parse_sandbox_command(user_text):
@@ -796,6 +832,49 @@ class JarvisBridge:
                 return self._run_desktop_turn(desktop_intent, confirmed=False)
 
         return self._run_brain_turn(user_text)
+
+    def _run_task_status_turn(self, user_text: str) -> dict[str, Any]:
+        snap = get_task_store().snapshot()
+        reply = snap.format_reply()
+        status = snap.status_line() if snap.is_active else "Idle"
+        if not snap.is_active:
+            self.status.set("Idle")
+        return {
+            "ok": True,
+            "reply": reply,
+            "status": status if snap.is_active else "Idle",
+            "lane": "task",
+            "intent": "task_status",
+            "capture": None,
+            "target_mode": None,
+            "screen_ask": False,
+            "desktop_action": False,
+            "sandbox_action": False,
+            "brain": False,
+            "task_status": True,
+            "task": snap.as_dict(),
+            "novnc_url": snap.novnc_url or None,
+            "hijack_host_desktop": False,
+        }
+
+    def _busy_task_reply(self, snap: TaskSnapshot) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "reply": snap.format_busy_reply(),
+            "status": snap.status_line(),
+            "lane": "sandbox",
+            "intent": "task_busy",
+            "capture": None,
+            "target_mode": None,
+            "screen_ask": False,
+            "desktop_action": False,
+            "sandbox_action": True,
+            "brain": False,
+            "task_status": True,
+            "task": snap.as_dict(),
+            "novnc_url": snap.novnc_url or None,
+            "hijack_host_desktop": False,
+        }
 
     def _run_sandbox_turn(self, user_text: str, *, goal: bool | None = None) -> dict[str, Any]:
         """Start/status/screenshot/click/type inside sandbox_vm (no host hijack)."""
@@ -984,6 +1063,31 @@ class JarvisBridge:
         Serialized on ActionQueue (coalesce rapid SEND taps to latest text).
         """
         text = user_text or ""
+
+        # Status asks must not wait behind a long sandbox/goal job, and must
+        # not start a new turn that forgets the active task.
+        if looks_like_task_status_ask(text) and (
+            self._actions.busy("turn") or get_task_store().is_running()
+        ):
+            def status_job() -> None:
+                try:
+                    result = self._run_task_status_turn(text)
+                    result = self._with_spoken(result)
+                    result["overlay"] = True
+                    self._push_js("jarvisOnTurn", result)
+                except Exception as exc:
+                    log.warning("task status overlay failed: %s", exc)
+
+            threading.Thread(
+                target=status_job, daemon=True, name="jarvis-task-status"
+            ).start()
+            return {
+                "ok": True,
+                "accepted": True,
+                "queued": False,
+                "overlay": True,
+                "status": self.status.text,
+            }
 
         def job() -> dict[str, Any]:
             return self.run_smoke_turn(text)

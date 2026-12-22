@@ -61,6 +61,18 @@
         </div>
       </div>
 
+      <button id="task-progress" class="task-progress" type="button" hidden title="Open task details">
+        <span id="task-progress-chip" class="task-progress-chip">Working…</span>
+        <span class="task-progress-hint">Details</span>
+      </button>
+      <div id="task-detail" class="task-detail" hidden>
+        <p class="task-detail-goal"><span class="task-k">Goal</span> <span id="task-goal">—</span></p>
+        <p><span class="task-k">Step</span> <span id="task-step">—</span></p>
+        <p><span class="task-k">Doing</span> <span id="task-doing">—</span></p>
+        <p class="task-k">Recent actions</p>
+        <ul id="task-actions"></ul>
+      </div>
+
       <div class="hud-scan" aria-hidden="true"></div>
 
       <div id="messages" role="log" aria-live="polite"></div>

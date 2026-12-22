@@ -41,7 +41,8 @@ If the sandbox is down, Jarvis auto-starts Docker compose when Docker is availab
 | `jarvis desktop "…"` (default) | Sandbox agent — see / click / type / browse / report |
 | `jarvis desktop --host "…"` | Legacy Windows host path — dry-run + confirm |
 | `jarvis brain "open chrome…"` / `jarvis brain "research marketing strategies"` | Local model classifies `desktop` → sandbox agent / goal loop |
-| HUD: task the local model sends to the sandbox | Sandbox lane; chip `On sandbox…` / `Starting sandbox…` |
+| HUD: task the local model sends to the sandbox | Sandbox lane; chip `On sandbox…` / `Starting sandbox…` / `Working n/16…`; tap Details for step, doing, recent actions |
+| `jarvis task` / `jarvis brain "how's it going"` | Reads persisted task progress; does not restart the goal |
 | HUD: `type hi on my windows desktop` | Host desktop — still dry-run + confirm |
 
 ## Safety

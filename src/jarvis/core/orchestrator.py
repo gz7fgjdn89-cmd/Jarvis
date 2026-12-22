@@ -15,6 +15,10 @@ from jarvis.core.memory import (
     build_memory_store,
     looks_like_memory_command,
 )
+from jarvis.core.task_progress import (
+    get_task_store,
+    looks_like_task_status_ask,
+)
 from jarvis.routing.vision_http import http_get_json, http_json, probe_url
 from jarvis.tools.sandbox_route import SandboxRouteDecision, decide_sandbox_route
 from jarvis.tools.web_search import (
@@ -32,9 +36,10 @@ Intent = Literal[
     "web_search",
     "desktop",
     "memory",
+    "task_status",
     "unknown",
 ]
-Lane = Literal["local", "grok", "sandbox", "error", "memory"]
+Lane = Literal["local", "grok", "sandbox", "error", "memory", "task"]
 
 # Strong web-search phrasing (HUD MIC/text + CLI). Keyword counting alone misses
 # "search up … on the web" because hints listed "search for" / "search the web".
@@ -176,6 +181,8 @@ class BrainOrchestrator:
 
         if looks_like_memory_command(message):
             return "memory"
+        if looks_like_task_status_ask(message):
+            return "task_status"
 
         # Local Qwen reasons about whether this task needs the sandboxed desktop.
         # Keyword/phrase lists are not the sandbox router.
@@ -210,8 +217,35 @@ class BrainOrchestrator:
         if memory_turn is not None:
             return memory_turn
 
+        status_turn = self._maybe_task_status(message)
+        if status_turn is not None:
+            return status_turn
+
         intent = force_intent or self.classify_intent(message)
+        if intent == "task_status":
+            turn = self._maybe_task_status(message) or ChatTurn(
+                intent="task_status",
+                lane="task",
+                engine="task_store",
+                model="local-store",
+                text=get_task_store().answer_status_ask(),
+                ok=True,
+                reason="task status",
+            )
+            return turn
         if intent == "desktop":
+            busy = get_task_store().snapshot()
+            if busy.is_active:
+                return ChatTurn(
+                    intent="desktop",
+                    lane="sandbox",
+                    engine="task_store",
+                    model="local-store",
+                    text=busy.format_busy_reply(),
+                    ok=True,
+                    reason="task already running",
+                    novnc_url=busy.novnc_url,
+                )
             turn = self._chat_desktop(message)
             self._ingest_durable_facts(message)
             return turn
@@ -253,6 +287,21 @@ class BrainOrchestrator:
             text=result.message,
             ok=result.ok,
             reason="memory command",
+        )
+
+    def _maybe_task_status(self, message: str) -> ChatTurn | None:
+        if not looks_like_task_status_ask(message):
+            return None
+        snap = get_task_store().snapshot()
+        return ChatTurn(
+            intent="task_status",
+            lane="task",
+            engine="task_store",
+            model="local-store",
+            text=snap.format_reply(),
+            ok=True,
+            reason="active task status" if snap.is_active else "task status",
+            novnc_url=snap.novnc_url,
         )
 
     def _with_memory_context(self, message: str) -> str:

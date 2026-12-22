@@ -1,6 +1,6 @@
 # Desktop HUD
 
-Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, lasting **memory**, live **web search**, sandboxed **desktop**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `On sandbox…` / `Talking to Grok…` / `Memory…`.
+Day-to-day chat in the HUD goes through **`BrainOrchestrator`** (Phase 1–2): local **Qwen2.5-7B**, lasting **memory**, live **web search**, sandboxed **desktop**, and **Grok 4.7** for hard intents. Status chip shows `Thinking…` / `Searching…` / `On sandbox…` / `Working 3/16…` / `Talking to Grok…` / `Memory…`. Long sandbox/goal tasks keep a **Working** strip; tap it (or the status line) for the current step, what Jarvis is doing, and recent actions. Ask **how's it going** or **what are you working on** to hear that same live state — Jarvis does not start the goal over.
 
 Ask **remember that …** / **list memories** / **forget …** for lasting local facts — see [`docs/memory.md`](memory.md). Explicit **what's on my screen?** still uses the legacy capture → VLM path. The local Qwen2.5-7B router decides when a task needs the sandboxed desktop (including goals like **research marketing strategies**). You do not need to say “in sandbox”. Host **type / focus / click** stay available only for explicit Windows-host asks (`… on my windows desktop`) and remain dry-run + confirm. See [`docs/sandbox-vm.md`](sandbox-vm.md).
 
