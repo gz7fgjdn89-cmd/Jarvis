@@ -1,8 +1,9 @@
-"""Sandboxed desktop agent — see, click, type, browse, report.
+"""Sandboxed desktop agent — see, click, type, browse, read, report.
 
 Uses ``VmController`` only (Docker Xvfb + xdotool). The Windows host mouse is
-never moved. Vision uses the local VLM when available; otherwise the agent
-still acts from the task text and reports a screenshot path + noVNC URL.
+never moved. Goal tasks (for example ``research marketing strategies``) let
+the local dispatcher invent the steps: open Chrome, search, read sites, and
+report back. One-shot type / click / open-URL asks still run directly.
 
 This is a practical local stand-in for a Grok Bot computer, not a full
 UI-TARS / continuous computer-use policy.
@@ -44,18 +45,31 @@ _BARE_DOMAIN_RE = re.compile(
     r"((?:[a-z0-9-]+\.)+[a-z]{2,})(?:/\S*)?",
     re.I,
 )
+_HREF_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 
-_PLANNER_PROMPT = """You operate a 1280x720 Linux desktop (Chromium + XFCE).
+_PLANNER_PROMPT = """You operate a 1280x720 Linux desktop (Chromium + XFCE) for Jarvis.
+The Windows host mouse is never used. Complete the user's GOAL. Invent the steps.
+Do not wait for the user to say click, type, or open Chrome.
+
 Reply with ONE JSON object and nothing else. Allowed actions:
+{"action":"search","query":"..."}
+{"action":"open_browser","url":"https://example.com"}
+{"action":"read_page"}
 {"action":"click","x":640,"y":360}
 {"action":"type","text":"..."}
 {"action":"key","key":"Return"}
-{"action":"open_browser","url":"https://example.com"}
 {"action":"scroll","direction":"down"}
 {"action":"wait"}
 {"action":"done","report":"short summary of what you found or did"}
-Use the screenshot description. Do not invent coordinates you cannot justify.
-If the task is finished, use action done.
+
+Typical research loop: search → read_page → open a result URL → read_page → done.
+Use the screen description and page notes. Do not invent coordinates you cannot justify.
+If the goal is finished, use action done with a report grounded in what you read.
+"""
+
+_SYNTH_PROMPT = """You are Jarvis reporting back after using the sandboxed desktop.
+Write a concise answer to the user's goal using only the notes below.
+Do not invent sources. Mention that the work ran in the sandbox, not on the Windows desktop.
 """
 
 
@@ -69,6 +83,7 @@ class DesktopAgentResult:
     steps: list[str] = field(default_factory=list)
     started: bool = False
     hijack_host_desktop: bool = False
+    goal: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +95,7 @@ class DesktopAgentResult:
             "steps": list(self.steps),
             "started": self.started,
             "hijack_host_desktop": False,
+            "goal": self.goal,
         }
 
 
@@ -97,7 +113,7 @@ class DesktopAgent:
         max_steps: int | None = None,
         auto_start: bool | None = None,
     ) -> None:
-        self.cfg = dict(config) if config is not None else load_sandbox_config()
+        self.cfg = dict(config) if config is not None else load_agent_config()
         self.vm = vm or VmController(self.cfg)
         self.see = see
         self.plan = plan
@@ -107,6 +123,7 @@ class DesktopAgent:
             if max_steps is not None
             else self.cfg.get("agent_max_steps") or 8
         )
+        self.goal_max_steps = int(self.cfg.get("goal_max_steps") or max(self.max_steps, 16))
         self.auto_start = (
             bool(self.cfg.get("auto_start", True))
             if auto_start is None
@@ -119,8 +136,10 @@ class DesktopAgent:
             self.watch_url = f"{self.novnc_url}/vnc.html"
         else:
             self.watch_url = self.novnc_url
+        self._last_url = ""
+        self._page_notes: list[str] = []
 
-    def run(self, task: str) -> DesktopAgentResult:
+    def run(self, task: str, *, goal: bool | None = None) -> DesktopAgentResult:
         """Execute ``task`` on the sandboxed desktop and report back."""
         text = (task or "").strip()
         if not text:
@@ -149,14 +168,13 @@ class DesktopAgent:
         if started:
             steps.append("auto-started sandbox")
 
-        direct = self._try_direct(text)
+        self._last_url = ""
+        self._page_notes = []
+
+        direct = None if goal is True else self._try_direct(text)
         if direct is not None:
             steps.append(direct.message)
-            shot = (
-                direct
-                if direct.path
-                else self._screenshot()
-            )
+            shot = direct if direct.path else self._screenshot()
             vision = self._see(shot.path if shot.ok else None)
             report = self._compose_report(
                 task=text,
@@ -174,63 +192,79 @@ class DesktopAgent:
                 novnc_url=self.watch_url,
                 steps=steps,
                 started=started,
+                goal=False,
             )
 
-        # Multi-step computer-use loop.
+        return self._run_goal_loop(text, steps=steps, started=started)
+
+    def _run_goal_loop(
+        self,
+        task: str,
+        *,
+        steps: list[str],
+        started: bool,
+    ) -> DesktopAgentResult:
+        """Invent steps until the goal is done or the budget is spent."""
         last_shot = self._screenshot()
-        vision = self._see(last_shot.path if last_shot.ok else None)
+        vision = self._observe(last_shot)
         history: list[str] = []
         acted = False
-        for i in range(max(1, self.max_steps)):
-            action = self._plan(text, vision, history)
+        done_report = ""
+        budget = max(1, self.goal_max_steps)
+        for _ in range(budget):
+            action = self._plan(task, vision, history)
+            if not action:
+                action = self._bootstrap_action(task, history)
             if not action:
                 break
             name = str(action.get("action") or "").strip().lower()
             if name in {"", "done", "stop", "report"}:
-                report_txt = str(action.get("report") or "").strip()
-                if report_txt:
-                    history.append(report_txt)
+                done_report = str(action.get("report") or "").strip()
+                if done_report:
+                    history.append(done_report)
                 break
             result = self._execute(action)
             history.append(result.message)
             steps.append(result.message)
             acted = acted or result.ok
-            if name == "open_browser":
+            note = str((result.meta or {}).get("text") or "").strip()
+            if note:
+                self._page_notes.append(note[:2000])
+            if name in {"open_browser", "browse", "open", "search"}:
                 time.sleep(min(1.5, float(self.cfg.get("browse_settle_sec") or 1.0)))
             last_shot = self._screenshot()
-            vision = self._see(last_shot.path if last_shot.ok else None)
+            vision = self._observe(last_shot)
             if not result.ok:
                 break
-            # Heuristic stop: one successful browse/open is enough when the
-            # planner is unavailable and we already opened the target.
-            if self.plan is None and self.chat is None and name == "open_browser":
-                break
 
+        extra = done_report or (history[-1] if history else "")
         if not acted and not history:
-            # Could not plan — still show what is on screen.
             extra = (
                 "I opened the sandboxed desktop and captured the screen. "
                 "Local planning was limited, so watch noVNC if you need to steer."
             )
-        else:
-            extra = history[-1] if history else ""
+        synth = self._synthesize(task, history, vision)
+        if synth:
+            extra = synth
 
         report = self._compose_report(
-            task=text,
+            task=task,
             steps=steps,
             vision=vision,
             shot=last_shot,
             extra=extra,
             started=started,
+            notes=self._page_notes,
         )
         return DesktopAgentResult(
             ok=True,
             text=report,
-            reason="sandbox desktop agent",
+            reason="sandbox goal loop",
             screenshot_path=(last_shot.path or "") if last_shot else "",
             novnc_url=self.watch_url,
             steps=steps,
             started=started,
+            goal=True,
         )
 
     # ------------------------------------------------------------------ internals
@@ -301,6 +335,7 @@ class DesktopAgent:
                 return self.vm.type_text(intent.text)
             if intent.action == "search" and intent.text:
                 url = "https://duckduckgo.com/?q=" + urllib.parse.quote(intent.text)
+                self._last_url = url
                 return self.vm.open_browser(url)
             if intent.action == "focus_window":
                 title = (intent.window_title or "").lower()
@@ -311,6 +346,7 @@ class DesktopAgent:
         if url and re.search(
             r"\b(?:open|browse|visit|go|navigate|check|read|launch)\b", task, re.I
         ):
+            self._last_url = url
             return self.vm.open_browser(url)
 
         if re.search(
@@ -346,7 +382,24 @@ class DesktopAgent:
             return press(str(action.get("key") or ""))
         if name in {"open_browser", "browse", "open"}:
             url = str(action.get("url") or "about:blank")
+            self._last_url = url
             return self.vm.open_browser(url)
+        if name == "search":
+            query = str(action.get("query") or action.get("text") or "").strip()
+            if not query:
+                return VmActionResult(ok=False, message="planner search missing query")
+            url = "https://duckduckgo.com/?q=" + urllib.parse.quote(query)
+            self._last_url = url
+            opened = self.vm.open_browser(url)
+            if not opened.ok:
+                return opened
+            return VmActionResult(
+                ok=True,
+                message=f"sandbox searched {query!r}",
+                meta={"url": url, "hijack_host_desktop": False},
+            )
+        if name in {"read_page", "read"}:
+            return self._read_page()
         if name == "scroll":
             scroll = getattr(self.vm, "scroll", None)
             if not callable(scroll):
@@ -358,6 +411,22 @@ class DesktopAgent:
         if name == "screenshot":
             return self.vm.screenshot()
         return VmActionResult(ok=False, message=f"unknown planner action {name!r}")
+
+    def _read_page(self) -> VmActionResult:
+        url = self._last_url
+        fetch = getattr(self.vm, "fetch_page_text", None)
+        if url and callable(fetch):
+            result = fetch(url)
+            if result.ok:
+                return result
+        shot = self._screenshot()
+        vision = self._see(shot.path if shot.ok else None)
+        return VmActionResult(
+            ok=shot.ok,
+            message=f"sandbox read screen: {vision[:160]}",
+            path=shot.path,
+            meta={"text": vision, "url": url, "hijack_host_desktop": False},
+        )
 
     def _screenshot(self) -> VmActionResult:
         try:
@@ -377,21 +446,22 @@ class DesktopAgent:
             return "(no screenshot)"
         return describe_sandbox_screen(path)
 
+    def _observe(self, shot: VmActionResult | None) -> str:
+        vision = self._see(shot.path if shot and shot.ok else None)
+        bits = [vision] if vision else []
+        if self._last_url:
+            bits.append(f"Current URL: {self._last_url}")
+        if self._page_notes:
+            bits.append("Page notes:\n" + "\n---\n".join(self._page_notes[-3:]))
+        return "\n".join(bits)
+
     def _plan(self, task: str, vision: str, history: list[str]) -> dict[str, Any] | None:
         if self.plan is not None:
             return self.plan(task, vision, history)
-        # Heuristic first step when the user named a URL / browser and we
-        # have not acted yet.
-        if not history:
-            url = _task_url(task)
-            if url:
-                return {"action": "open_browser", "url": url}
-            if re.search(r"\b(?:browse|open (?:the )?browser|use (?:your|the) computer)\b", task, re.I):
-                return {"action": "open_browser", "url": "about:blank"}
         raw = ""
         prompt = (
-            f"{_PLANNER_PROMPT}\nTask: {task}\n"
-            f"Screen:\n{vision or '(no description)'}\n"
+            f"{_PLANNER_PROMPT}\nGoal: {task}\n"
+            f"Screen and notes:\n{vision or '(no description)'}\n"
             f"History:\n" + ("\n".join(history) if history else "(none)")
         )
         if self.chat is not None:
@@ -402,6 +472,70 @@ class DesktopAgent:
                 raw = ""
         return parse_planner_json(raw)
 
+    def _bootstrap_action(self, task: str, history: list[str]) -> dict[str, Any] | None:
+        """Limited canned loop when the local planner is missing or unreadable.
+
+        This is not Grok Bot computer-use. It can search, read, open the first
+        result link, read again, then stop.
+        """
+        if not history:
+            url = _task_url(task)
+            if url:
+                return {"action": "open_browser", "url": url}
+            return {"action": "search", "query": task}
+        last = history[-1].lower()
+        reads = sum(1 for h in history if h.lower().startswith("sandbox read"))
+        opened_result = any(
+            (
+                h.lower().startswith("sandbox opened browser")
+                or h.lower().startswith("opened ")
+            )
+            and "duckduckgo.com" not in h.lower()
+            for h in history
+        )
+        searched = last.startswith("sandbox searched") or (
+            last.startswith("opened ") and "duckduckgo.com" in last
+        )
+        opened_page = last.startswith("opened ") or last.startswith("sandbox opened browser")
+        if searched or opened_page:
+            return {"action": "read_page"}
+        if reads == 1 and not opened_result:
+            link = _first_result_link(self._page_notes, self._last_url)
+            if link:
+                return {"action": "open_browser", "url": link}
+            return {
+                "action": "done",
+                "report": "Search results were captured; no result URL was readable.",
+            }
+        if opened_result and reads < 2:
+            return {"action": "read_page"}
+        notes = " ".join(self._page_notes)[:800]
+        return {
+            "action": "done",
+            "report": notes or "Finished the sandbox search-and-read loop.",
+        }
+
+    def _synthesize(self, task: str, history: list[str], vision: str) -> str:
+        if self.chat is None:
+            return ""
+        if not self._page_notes and not history:
+            return ""
+        prompt = (
+            f"{_SYNTH_PROMPT}\nGoal: {task}\n"
+            f"Steps:\n" + ("\n".join(history) if history else "(none)") + "\n"
+            f"Notes:\n" + ("\n---\n".join(self._page_notes) if self._page_notes else "(none)") + "\n"
+            f"Last screen:\n{vision or '(none)'}\n"
+        )
+        try:
+            text = str(self.chat(prompt) or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("goal synthesis failed: %s", exc)
+            return ""
+        # Ignore a planner JSON reply if the model stayed in action mode.
+        if parse_planner_json(text) and text.strip().startswith("{"):
+            return ""
+        return text
+
     def _compose_report(
         self,
         *,
@@ -411,6 +545,7 @@ class DesktopAgent:
         shot: VmActionResult | None,
         extra: str,
         started: bool,
+        notes: list[str] | None = None,
     ) -> str:
         lines: list[str] = []
         if started:
@@ -421,7 +556,14 @@ class DesktopAgent:
         useful_steps = [s for s in steps if s and s != extra]
         if useful_steps:
             lines.append("Steps:")
-            lines.extend(f"- {s}" for s in useful_steps[:8])
+            lines.extend(f"- {s}" for s in useful_steps[:16])
+        if notes:
+            lines.append("Read from sites:")
+            for note in notes[:4]:
+                snippet = note.strip().replace("\n", " ")
+                if len(snippet) > 280:
+                    snippet = snippet[:277] + "..."
+                lines.append(f"- {snippet}")
         if vision and not vision.startswith("[stub"):
             lines.append("On the sandbox screen:")
             lines.append(vision.strip())
@@ -445,6 +587,19 @@ def _task_url(task: str) -> str | None:
         host = bare.group(1)
         if host.lower() not in {"e.g", "i.e"}:
             return "https://" + host
+    return None
+
+
+def _first_result_link(notes: list[str], current_url: str) -> str | None:
+    blob = "\n".join(notes)
+    for match in _HREF_RE.finditer(blob):
+        href = match.group(0).rstrip(").,;]")
+        lowered = href.lower()
+        if "duckduckgo.com" in lowered:
+            continue
+        if current_url and href.rstrip("/") == current_url.rstrip("/"):
+            continue
+        return href
     return None
 
 

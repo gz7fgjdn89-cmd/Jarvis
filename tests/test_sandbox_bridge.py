@@ -100,9 +100,14 @@ def test_hud_click_in_vm():
 
 
 def test_type_in_chrome_auto_routes_to_sandbox():
-    """GUI type/click without sandbox keywords still uses the VM, not the host mouse."""
+    """GUI type/click uses the VM when the local router says so — never the host mouse."""
+    from jarvis.core.orchestrator import BrainOrchestrator
+
     vm = _FakeVm()
-    bridge = JarvisBridge(window=None, vm=vm)
+    orch = BrainOrchestrator(
+        route_ask=lambda _p: '{"use_sandbox": true, "goal": false, "reason": "gui"}'
+    )
+    bridge = JarvisBridge(window=None, vm=vm, brain=orch)
     result = bridge.run_smoke_turn('type "hello" in chrome')
     assert result["sandbox_action"] is True
     assert result["lane"] == "sandbox"

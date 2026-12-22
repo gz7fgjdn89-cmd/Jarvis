@@ -63,7 +63,14 @@ def test_permissions_yaml_no_host_hijack():
 
 
 def test_intent_classification_simple_vs_heavy():
-    orch = BrainOrchestrator()
+    def route_ask(prompt: str) -> str:
+        marker = "User request:\n"
+        text = prompt.split(marker, 1)[-1].strip().lower() if marker in prompt else ""
+        if "open chrome" in text:
+            return '{"use_sandbox": true, "goal": false, "reason": "gui"}'
+        return '{"use_sandbox": false, "goal": false, "reason": "not sandbox"}'
+
+    orch = BrainOrchestrator(route_ask=route_ask)
     assert orch.classify_intent("hello there") == "simple_chat"
     assert orch.classify_intent("please refactor the multi-file architecture") == "complex_code"
     assert orch.classify_intent("prove the tradeoffs with deep analysis") == "deep_reasoning"
