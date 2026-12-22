@@ -21,6 +21,7 @@ def test_blueprint_config_files_exist():
     root = repo_root()
     assert (root / "config" / "models.yaml").is_file()
     assert (root / "config" / "permissions.yaml").is_file()
+    assert (root / "config" / "memory.yaml").is_file()
     assert (root / "main.py").is_file()
     assert (root / "sandbox_vm").is_dir()
     assert (root / "sandbox_vm" / "Dockerfile").is_file()

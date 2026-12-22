@@ -82,6 +82,12 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_memory(args: argparse.Namespace) -> int:
+    from jarvis.cli import cmd_memory as jarvis_cmd_memory
+
+    return jarvis_cmd_memory(args)
+
+
 def cmd_repl(_: argparse.Namespace) -> int:
     from jarvis.core.orchestrator import BrainOrchestrator
 
@@ -131,6 +137,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("repl", help="Interactive local-first chat loop")
     r.set_defaults(func=cmd_repl)
+
+    mem = sub.add_parser("memory", help="List / add / forget lasting local memories")
+    mem_sub = mem.add_subparsers(dest="memory_action", required=True)
+    mem_list = mem_sub.add_parser("list", help="Show stored memories")
+    mem_list.set_defaults(func=cmd_memory)
+    mem_add = mem_sub.add_parser("add", help="Store a durable fact")
+    mem_add.add_argument("text")
+    mem_add.set_defaults(func=cmd_memory)
+    mem_forget = mem_sub.add_parser("forget", help="Drop a memory by id or words")
+    mem_forget.add_argument("query")
+    mem_forget.set_defaults(func=cmd_memory)
+    mem_path = mem_sub.add_parser("path", help="Print the on-disk store path")
+    mem_path.set_defaults(func=cmd_memory)
 
     return p
 

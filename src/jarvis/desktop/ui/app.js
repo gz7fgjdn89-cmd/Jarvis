@@ -54,6 +54,7 @@ const STATUS_SPEAK_CUES = {
   "Updating…": "Updating.",
   "Checking updates…": "Checking for updates.",
   "Confirm action": "Confirm when ready.",
+  "Memory…": "Noted.",
 };
 
 const bootOverlay = document.getElementById("boot-overlay");

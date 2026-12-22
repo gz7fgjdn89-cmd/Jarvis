@@ -339,6 +339,31 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0 if report.ok else 1
 
 
+def cmd_memory(args: argparse.Namespace) -> int:
+    """List, add, or forget lasting local memories (JSON under the Jarvis data dir)."""
+    from jarvis.core.memory import build_memory_store, jarvis_data_dir, memory_store_path
+
+    store = build_memory_store()
+    action = args.memory_action
+    if action == "path":
+        print(memory_store_path())
+        print(f"data_dir={jarvis_data_dir()}")
+        return 0
+    if action == "list":
+        print(store.format_list())
+        return 0
+    if action == "add":
+        result = store.remember(args.text)
+        print(result.message)
+        return 0 if result.ok else 1
+    if action == "forget":
+        result = store.forget(args.query)
+        print(result.message)
+        return 0 if result.ok else 1
+    print(f"unknown memory action: {action}")
+    return 2
+
+
 def cmd_brain(args: argparse.Namespace) -> int:
     """Blueprint Phase 1–2 chat through BrainOrchestrator (local Qwen / web / Grok)."""
     from jarvis.core.orchestrator import BrainOrchestrator
@@ -406,6 +431,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Force intent (otherwise heuristic from config/models.yaml)",
     )
     br.set_defaults(func=cmd_brain)
+
+    mem = sub.add_parser(
+        "memory",
+        help="Lasting local memory: list / add / forget durable facts (not chat logs)",
+    )
+    mem_sub = mem.add_subparsers(dest="memory_action", required=True)
+    mem_list = mem_sub.add_parser("list", help="Show stored memories")
+    mem_list.set_defaults(func=cmd_memory)
+    mem_add = mem_sub.add_parser("add", help="Store a durable fact")
+    mem_add.add_argument("text", help="Preference, name, decision, or standing instruction")
+    mem_add.set_defaults(func=cmd_memory)
+    mem_forget = mem_sub.add_parser("forget", help="Drop a memory by id or matching words")
+    mem_forget.add_argument("query", help="Memory id (m_…) or unique words from the fact")
+    mem_forget.set_defaults(func=cmd_memory)
+    mem_path = mem_sub.add_parser("path", help="Print the on-disk store path")
+    mem_path.set_defaults(func=cmd_memory)
 
     se = sub.add_parser(
         "search",

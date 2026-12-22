@@ -43,6 +43,12 @@ web_search:
   max_results: 5
   note: "Outbound HTTPS only for DuckDuckGo HTML fallback when SearXNG is down."
 
+memory:
+  # Lasting facts live in the OS user data dir, not this repo.
+  allow: true
+  store: local_json
+  note: "Windows: %LOCALAPPDATA%\\Jarvis\\memory.json. Never store secrets, keys, or full transcripts."
+
 rate_limits:
   max_chat_turns_per_minute: 30
   max_grok_calls_per_hour: 40

@@ -23,6 +23,9 @@ jarvis check
 jarvis brain "hello"
 jarvis search "AMD RX 5700 Vulkan"
 jarvis brain "search for latest AMD Vulkan drivers"
+jarvis memory list
+jarvis memory add "Prefers brief replies"
+jarvis memory forget m_xxxxxxxx
 # Optional SearXNG: cd deploy/searxng && docker compose up -d
 # Phase 3 sandbox desktop (Docker Desktop + WSL2 on Windows):
 # cd sandbox_vm && docker compose up -d --build
@@ -50,7 +53,8 @@ pytest
 
 | Lane | Module | Default |
 |------|--------|---------|
-| Phase 1–2 brain | `jarvis.core.orchestrator.BrainOrchestrator` | local Qwen2.5-7B; web_search via SearXNG/DDG; Grok 4.7 for complex_code/deep_reasoning (`config/models.yaml`) |
+| Phase 1–2 brain | `jarvis.core.orchestrator.BrainOrchestrator` | local Qwen2.5-7B; web_search via SearXNG/DDG; Grok 4.7 for complex_code/deep_reasoning (`config/models.yaml`); lasting memory injected per turn |
+| Lasting memory | `jarvis.core.memory.MemoryStore` | JSON under OS data dir (Windows `%LOCALAPPDATA%\\Jarvis\\memory.json`); durable facts only; `jarvis memory list/forget` |
 | Web search | `jarvis.tools.web_search.WebSearchTool` | SearXNG `:8080` optional; DuckDuckGo HTML fallback |
 | Sandbox desktop | `jarvis.tools.vm_controller.VmController` | Docker XFCE + Xvfb + noVNC `:6080`; click/type via xdotool; host never hijacked |
 | Local (legacy VLM) | `jarvis.routing.local_vlm` | stub in CI; HUD screen-asks use `auto` |

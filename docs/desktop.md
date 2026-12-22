@@ -144,6 +144,8 @@ CLI update helpers: `jarvis update --check-only` · `jarvis update` · `jarvis u
 | Say… | Effect |
 |------|--------|
 | `hello` / normal Q&A | Local Qwen2.5-7B via Ollama or LM Studio |
+| `remember that I prefer brief replies` | Store a lasting fact on this PC |
+| `list memories` / `forget m_…` | Show or drop lasting memories |
 | `search for AMD Vulkan drivers` | Phase 2 web search → local synthesize |
 | `search up the definition of grey on the web` | Same web_search path (HUD MIC/text) |
 | `look up … online` | Phase 2 web search → local synthesize |
