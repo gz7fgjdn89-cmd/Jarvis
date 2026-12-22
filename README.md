@@ -46,7 +46,7 @@ jarvis update --check-only
 - Ask **search for …** / **look up …** → Phase 2 live web search (SearXNG or DuckDuckGo), then local synthesize.
 - Ask **remember that …** / **list memories** / **forget …** → lasting local memory (see `docs/memory.md`). CLI: `jarvis memory list`.
 - Ask **what's on my screen?** → capture + local Vulkan VLM (legacy screen path; Ollama auto-start — `docs/ollama.md`).
-- Ask **open chrome** / **browse to …** / **type "…" in chrome** / **what do you see** → sandboxed desktop agent (no “in sandbox” required); watch at `http://127.0.0.1:6080/vnc.html`. Auto-starts Docker if the sandbox is down.
+- Local Qwen decides sandbox use. Ask **open chrome** / **browse to …** / **research marketing strategies** → sandboxed desktop agent invents the steps (no “in sandbox” required); watch at `http://127.0.0.1:6080/vnc.html`. Auto-starts Docker if the sandbox is down.
 - Ask **type "…" on my windows desktop** → host desktop automation (pyautogui; dry-run + confirm — see `docs/desktop.md`).
 - **TTS:** British neural `en-GB-OliverNeural` via `edge-tts` (network; short spoken lines); SAPI5 fallback.
 - **STT:** SpeechRecognition + sounddevice when installed; else type in the box.

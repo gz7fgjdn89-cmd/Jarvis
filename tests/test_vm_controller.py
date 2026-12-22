@@ -186,9 +186,14 @@ def test_wants_sandbox_and_strip():
     assert wants_sandbox("sandbox status")
     assert not wants_sandbox("type hello in chrome")
     assert not wants_sandbox("hello jarvis")
-    from jarvis.tools.sandbox_route import needs_sandbox_desktop
+    from jarvis.tools.sandbox_route import decide_sandbox_route
 
-    assert needs_sandbox_desktop("type hello in chrome")
+    decided = decide_sandbox_route(
+        "type hello in chrome",
+        ask_model=lambda _p: '{"use_sandbox": true, "goal": false, "reason": "gui"}',
+    )
+    assert decided.use_sandbox is True
+    assert decide_sandbox_route("type hello in chrome").use_sandbox is False
 
     assert strip_sandbox_hint("type hello in sandbox") == "type hello"
     assert strip_sandbox_hint("click 10 20 in the vm") == "click 10 20"

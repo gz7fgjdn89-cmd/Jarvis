@@ -1,20 +1,30 @@
 """Decide when a request needs Jarvis's sandboxed desktop.
 
-GUI work belongs in ``sandbox_vm`` (Docker + Xvfb + noVNC). The user does not
-have to say "use your desktop" — computer-use phrasing is enough. Host Windows
-mouse/keyboard stay unused unless the user explicitly asks for *their* screen
-or *their* Windows desktop.
+The local dispatcher (Qwen2.5-7B) reasons about the task. Keyword and phrase
+lists are not the sandbox router. Host Windows mouse/keyboard stay unused
+unless the user explicitly asks for *their* screen or *their* Windows desktop
+— that host-safety check is a guardrail, not a task router.
+
+Operator commands that name the sandbox (`start sandbox`, `in the vm`) still
+go to the VM without a model call.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import re
+from dataclasses import dataclass
+from typing import Any, Callable
 
-from jarvis.desktop.intent import parse_desktop_intent
 from jarvis.tools.vm_controller import parse_sandbox_command, wants_sandbox
 
-# User is talking about *their* Windows desktop / screen — keep the gated
-# host path or the legacy capture→VLM glance.
+log = logging.getLogger(__name__)
+
+AskModelFn = Callable[[str], str]
+
+# Safety only: the user is talking about *their* Windows desktop / screen.
+# These phrases keep the gated host path. They do not decide sandbox use.
 _HOST_SCREEN_RE = re.compile(
     r"(?:"
     r"\bon my screen\b|"
@@ -44,74 +54,47 @@ _HOST_ACTION_RE = re.compile(
     re.I,
 )
 
-# Phase 2 web-search stays text/HTML unless the user wants a real browser GUI.
-_WEB_SEARCH_KEEP_RE = re.compile(
-    r"(?:"
-    r"\bsearch(?:\s+up)?(?:\s+the\s+web)?(?:\s+for)?\b|"
-    r"\blook\s+up\b|"
-    r"\bon the web\b|"
-    r"\bon the internet\b|"
-    r"\bweb\s*search\b|"
-    r"\bgoogle\b|"
-    r"\bbing\b"
-    r")",
-    re.I,
-)
-
-_BROWSER_GUI_RE = re.compile(
-    r"(?:"
-    r"\bin (?:the )?(?:chrome|browser|chromium|firefox|edge)\b|"
-    r"\bopen (?:the )?(?:chrome|browser|chromium|firefox)\b|"
-    r"\bbrowse\b|"
-    r"\bnavigate\b|"
-    r"https?://"
-    r")",
-    re.I,
-)
-
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.S)
 
-_COMPUTER_USE_RE = re.compile(
-    r"(?:"
-    r"\b(?:open|launch|start)\s+(?:the\s+)?(?:chrome|chromium|firefox|browser|notepad)\b|"
-    r"\b(?:browse|navigate|visit|go)\s+(?:to\s+)?(?:https?://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,})|"
-    r"\bgo to\s+(?:https?://|www\.|[a-z0-9.-]+\.[a-z]{2,})|"
-    r"\bopen\s+(?:https?://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,})|"
-    r"\bvisit\s+|"
-    r"\bclick\b|"
-    r"\bdouble[- ]click\b|"
-    r"\bright[- ]click\b|"
-    r"\btype\s+|"
-    r"\bfill(?:\s+in|\s+out)?\b|"
-    r"\bscroll\b|"
-    r"\bpress\s+(?:enter|return|tab|escape|esc)\b|"
-    r"\bhit\s+enter\b|"
-    r"\bsign\s*in\b|"
-    r"\blog\s*in\b|"
-    r"\blog\s*into\b|"
-    r"\bdownload\b.+\b(?:from|file|page|site)\b|"
-    r"\buse (?:your|the) (?:desktop|computer|browser|sandbox)\b|"
-    r"\bon your (?:desktop|computer|screen)\b|"
-    r"\byour (?:desktop|computer|screen)\b|"
-    r"\bwhat do you see\b|"
-    r"\bwhat(?:'s| is) on your screen\b|"
-    r"\blook at your screen\b|"
-    r"\bscreenshot your\b"
-    r")",
-    re.I,
-)
+ROUTE_PROMPT = """You are Jarvis's local task router on a Windows PC.
+Decide whether this request needs Jarvis's sandboxed Linux desktop (Docker Chromium, watched at http://127.0.0.1:6080/vnc.html).
+The user's Windows mouse must never be used for GUI work.
 
-_SEE_SANDBOX_RE = re.compile(
-    r"(?:"
-    r"\bwhat do you see\b|"
-    r"\bwhat(?:'s| is) on your screen\b|"
-    r"\blook at your screen\b|"
-    r"\byour screen\b|"
-    r"\byour desktop\b|"
-    r"\bscreenshot your\b"
-    r")",
-    re.I,
-)
+Use the sandbox when the job needs a real browser or GUI, including:
+- researching by opening Chrome, searching, and reading sites
+- browsing, clicking, typing in apps, filling forms, checking a page visually
+- a goal where Jarvis must invent the steps instead of waiting for click/type instructions
+
+Do not use the sandbox for:
+- greetings, explanations from knowledge, coding, or lasting-memory commands
+- a simple lookup that text web search can answer without operating a browser
+- questions about the user's own Windows screen or Windows desktop
+
+Reply with one JSON object and nothing else:
+{"use_sandbox": true, "goal": true, "reason": "short"}
+goal is true when Jarvis must figure out the steps itself (browser, search, read, report).
+"""
+
+
+@dataclass(frozen=True)
+class SandboxRouteDecision:
+    """Local-model (or safety/operator) decision about the sandboxed desktop."""
+
+    use_sandbox: bool
+    goal: bool
+    reason: str
+    source: str
+    raw: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "use_sandbox": self.use_sandbox,
+            "goal": self.goal,
+            "reason": self.reason,
+            "source": self.source,
+            "raw": self.raw,
+        }
 
 
 def wants_host_screen(user_text: str) -> bool:
@@ -142,33 +125,147 @@ def extract_http_url(user_text: str) -> str | None:
     return match.group(0).rstrip(").,;]")
 
 
-def needs_sandbox_desktop(user_text: str) -> bool:
-    """True when Jarvis should use the sandboxed desktop for this request."""
+def parse_route_json(raw: str) -> dict[str, Any] | None:
+    """Extract the first JSON object from a router reply."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    data: Any = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        match = _JSON_OBJ_RE.search(text)
+        if not match:
+            return None
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def _as_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "1", "sandbox", "desktop"}:
+            return True
+        if lowered in {"false", "no", "0", "chat", "none"}:
+            return False
+    return None
+
+
+def decision_from_model_json(data: dict[str, Any], *, raw: str = "") -> SandboxRouteDecision | None:
+    """Turn a parsed router object into a decision, or None if unreadable."""
+    use = _as_bool(data.get("use_sandbox"))
+    if use is None:
+        lane = str(data.get("lane") or data.get("intent") or "").strip().lower()
+        if lane in {"sandbox", "desktop", "computer_use", "goal"}:
+            use = True
+        elif lane in {"chat", "web_search", "local", "grok", "memory", "host"}:
+            use = False
+    if use is None:
+        return None
+    goal_flag = _as_bool(data.get("goal"))
+    if goal_flag is None:
+        goal_flag = bool(use)
+    reason = str(data.get("reason") or "local model route").strip() or "local model route"
+    return SandboxRouteDecision(
+        use_sandbox=bool(use),
+        goal=bool(goal_flag) if use else False,
+        reason=reason,
+        source="model",
+        raw=raw,
+    )
+
+
+def route_prompt_for(user_text: str) -> str:
+    return f"{ROUTE_PROMPT}\nUser request:\n{(user_text or '').strip()}\n"
+
+
+def decide_sandbox_route(
+    user_text: str,
+    *,
+    ask_model: AskModelFn | None = None,
+) -> SandboxRouteDecision:
+    """Ask the local model whether this task needs the sandboxed desktop.
+
+    Does not use keyword/phrase rules to pick the sandbox lane. If the local
+    model is missing or returns unreadable JSON, ``use_sandbox`` is False and
+    ``source`` is ``unavailable`` — callers then use the ordinary chat /
+    web-search / host-screen lanes. ``jarvis desktop`` still forces the VM.
+    """
     text = (user_text or "").strip()
     if not text:
-        return False
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason="empty request",
+            source="empty",
+        )
     if wants_host_desktop(text) or wants_host_screen(text):
-        return False
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason="explicit Windows host screen or desktop",
+            source="safety",
+        )
     if wants_sandbox(text) or parse_sandbox_command(text) is not None:
-        return True
-    if _SEE_SANDBOX_RE.search(text):
-        return True
-    # Bare "search for …" / "look up …" stays Phase 2 web_search.
-    if _WEB_SEARCH_KEEP_RE.search(text) and not _BROWSER_GUI_RE.search(text):
-        return False
-    if parse_desktop_intent(text) is not None:
-        intent = parse_desktop_intent(text)
-        # parse_desktop_intent("search for X") matches — keep web_search.
-        if intent is not None and intent.action == "search":
-            if _BROWSER_GUI_RE.search(text) or extract_http_url(text):
-                return True
-            return False
-        return True
-    if extract_http_url(text) and re.search(
-        r"\b(?:open|browse|visit|go|navigate|check|read)\b", text, re.I
-    ):
-        return True
-    return _COMPUTER_USE_RE.search(text) is not None
+        return SandboxRouteDecision(
+            use_sandbox=True,
+            goal=False,
+            reason="sandbox operator command",
+            source="explicit",
+        )
+    if ask_model is None:
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason="local router unavailable",
+            source="unavailable",
+        )
+    raw = ""
+    try:
+        raw = str(ask_model(route_prompt_for(text)) or "")
+    except Exception as exc:  # noqa: BLE001 — routing must not crash a turn
+        log.warning("sandbox router model failed: %s", exc)
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason=f"local router failed: {exc}",
+            source="unavailable",
+        )
+    parsed = parse_route_json(raw)
+    if parsed is None:
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason="local router returned unreadable JSON",
+            source="unavailable",
+            raw=raw,
+        )
+    decision = decision_from_model_json(parsed, raw=raw)
+    if decision is None:
+        return SandboxRouteDecision(
+            use_sandbox=False,
+            goal=False,
+            reason="local router JSON missing use_sandbox",
+            source="unavailable",
+            raw=raw,
+        )
+    return decision
+
+
+def needs_sandbox_desktop(
+    user_text: str,
+    *,
+    ask_model: AskModelFn | None = None,
+) -> bool:
+    """True when the local router (or an operator sandbox command) chose the VM."""
+    return decide_sandbox_route(user_text, ask_model=ask_model).use_sandbox
 
 
 def sandbox_unavailable_prompt(detail: str = "") -> str:

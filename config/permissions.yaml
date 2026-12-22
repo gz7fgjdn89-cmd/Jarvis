@@ -37,8 +37,9 @@ sandbox_vm:
   screenshot_dir: out/sandbox
   auto_start: true
   agent_max_steps: 8
+  goal_max_steps: 16
   browse_settle_sec: 1.0
-  note: "GUI click/type/screenshot only inside Docker Xvfb — never host pyautogui. Auto-start when a computer-use turn needs the sandbox."
+  note: "GUI click/type/screenshot only inside Docker Xvfb — never host pyautogui. Local Qwen decides when a task needs the sandbox; goal turns invent the steps."
 
 web_search:
   # Phase 2 — allow local SearXNG + DuckDuckGo fallback (no paid search API).

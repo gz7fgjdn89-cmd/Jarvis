@@ -69,6 +69,23 @@ class _FakeVm(VmController):
         self.calls.append(("open_browser", url))
         return VmActionResult(ok=True, message=f"opened {url}")
 
+    def fetch_page_text(self, url: str, **_kwargs) -> VmActionResult:
+        self.calls.append(("fetch_page_text", url))
+        if "duckduckgo.com" in url:
+            text = (
+                "Results for marketing. "
+                "https://example.com/marketing-guide Content marketing and SEO."
+            )
+            links = ["https://example.com/marketing-guide"]
+        else:
+            text = "Example marketing guide: content, email, and social proof."
+            links = []
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox read {url}",
+            meta={"url": url, "text": text, "links": links, "hijack_host_desktop": False},
+        )
+
     def press_key(self, key: str) -> VmActionResult:
         self.calls.append(("press_key", key))
         return VmActionResult(ok=True, message=f"sandbox key {key}")
@@ -158,10 +175,20 @@ def test_parse_planner_json_from_prose():
     assert data == {"action": "key", "key": "Return"}
 
 
+def _route_yes(prompt: str) -> str:
+    marker = "User request:\n"
+    text = prompt.split(marker, 1)[-1].strip().lower() if marker in prompt else prompt.lower()
+    if "research marketing" in text:
+        return '{"use_sandbox": true, "goal": true, "reason": "research needs sites"}'
+    if any(k in text for k in ("example.com", "browse", "chrome", "marketing")):
+        return '{"use_sandbox": true, "goal": false, "reason": "gui"}'
+    return '{"use_sandbox": false, "goal": false, "reason": "chat"}'
+
+
 def test_orchestrator_desktop_chat_uses_injected_agent():
     vm = _FakeVm()
     agent = DesktopAgent(vm=vm, see=_see)
-    orch = BrainOrchestrator(desktop_agent=agent)
+    orch = BrainOrchestrator(desktop_agent=agent, route_ask=_route_yes)
     turn = orch.chat("open https://example.com")
     assert turn.intent == "desktop"
     assert turn.lane == "sandbox"
@@ -169,10 +196,74 @@ def test_orchestrator_desktop_chat_uses_injected_agent():
     assert "6080" in (turn.novnc_url or turn.text)
 
 
+def test_goal_research_invents_search_read_steps():
+    vm = _FakeVm()
+    planned = [
+        {"action": "search", "query": "marketing strategies"},
+        {"action": "read_page"},
+        {"action": "open_browser", "url": "https://example.com/marketing-guide"},
+        {"action": "read_page"},
+        {"action": "done", "report": "Found content, email, and social proof tactics."},
+    ]
+
+    def plan(_task, _vision, history):
+        if not planned:
+            return {"action": "done", "report": "done"}
+        return planned.pop(0)
+
+    agent = DesktopAgent(vm=vm, see=_see, plan=plan, max_steps=8)
+    result = agent.run("research marketing strategies", goal=True)
+    assert result.ok is True
+    assert result.goal is True
+    assert result.hijack_host_desktop is False
+    assert any(c[0] == "open_browser" and "duckduckgo.com" in str(c[1]) for c in vm.calls)
+    assert ("open_browser", "https://example.com/marketing-guide") in vm.calls
+    assert any(c[0] == "fetch_page_text" for c in vm.calls)
+    assert "Windows mouse was not moved" in result.text
+    assert "6080" in result.text
+    assert "marketing" in result.text.lower() or "social proof" in result.text.lower()
+
+
+def test_goal_bootstrap_without_planner_searches_and_reads():
+    vm = _FakeVm()
+    agent = DesktopAgent(vm=vm, see=_see, max_steps=8)
+    result = agent.run("research marketing strategies", goal=True)
+    assert result.ok is True
+    assert any(c[0] == "open_browser" and "duckduckgo.com" in str(c[1]) for c in vm.calls)
+    assert any(c[0] == "fetch_page_text" for c in vm.calls)
+    assert ("open_browser", "https://example.com/marketing-guide") in vm.calls
+    assert "Windows mouse was not moved" in result.text
+
+
 def test_hud_auto_routes_browse_and_never_sets_host_pending():
     vm = _FakeVm()
-    bridge = JarvisBridge(window=None, vm=vm)
+    orch = BrainOrchestrator(route_ask=_route_yes)
+    bridge = JarvisBridge(window=None, vm=vm, brain=orch)
     result = bridge.run_smoke_turn("browse to https://example.com")
+    assert result["lane"] == "sandbox"
+    assert result["sandbox_action"] is True
+    assert result["hijack_host_desktop"] is False
+    assert bridge._pending_desktop is None
+    assert any(c[0] == "open_browser" for c in vm.calls)
+
+
+def test_hud_research_goal_uses_sandbox_not_host():
+    vm = _FakeVm()
+    planned = [
+        {"action": "search", "query": "marketing strategies"},
+        {"action": "read_page"},
+        {"action": "done", "report": "Summarized marketing strategies from the sandbox browser."},
+    ]
+
+    def plan(_task, _vision, _history):
+        if not planned:
+            return {"action": "done", "report": "done"}
+        return planned.pop(0)
+
+    orch = BrainOrchestrator(route_ask=_route_yes)
+    bridge = JarvisBridge(window=None, vm=vm, brain=orch)
+    bridge._desktop_agent = DesktopAgent(vm=vm, see=_see, plan=plan)
+    result = bridge.run_smoke_turn("research marketing strategies")
     assert result["lane"] == "sandbox"
     assert result["sandbox_action"] is True
     assert result["hijack_host_desktop"] is False

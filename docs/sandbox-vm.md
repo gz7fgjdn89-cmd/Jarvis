@@ -23,11 +23,13 @@ Stop: `docker compose down` or `jarvis sandbox stop`.
 
 ## Auto-routing
 
-Jarvis decides when a request needs the sandboxed desktop. The user does **not** have to say “use your desktop” or “in sandbox”.
+The **local Qwen2.5-7B dispatcher** decides whether a request needs the sandboxed desktop. Keyword and phrase lists are not the sandbox router. The user does **not** have to say “use your desktop” or “in sandbox”.
 
-Computer-use examples that route to the VM: `open chrome`, `browse to https://example.com`, `type "hello" in chrome`, `click 640 360`, `what do you see`, `what's on your screen`.
+Examples the model may send to the VM: `open chrome`, `browse to https://example.com`, `type "hello" in chrome`, and goals such as `research marketing strategies` (Jarvis invents the steps: open Chrome, search, read sites, report back).
 
-Stays off the sandbox: ordinary chat, Phase 2 `search for …` / `look up … on the web`, and explicit host asks (`what's on my screen?`, `type "hello" on my windows desktop`).
+Stays off the sandbox: ordinary chat, a simple text lookup the model judges as Phase 2 web search, and explicit host asks (`what's on my screen?`, `type "hello" on my windows desktop`). Those host phrases are a **safety guard**, not the task router.
+
+If the local model is down, Jarvis does **not** guess the sandbox lane from keywords. Use `jarvis desktop "…"` to force the VM. HUD/`jarvis brain` still never move the Windows mouse.
 
 If the sandbox is down, Jarvis auto-starts Docker compose when Docker is available. If Docker is missing, the reply tells you to start Docker Desktop and how to watch noVNC. The Windows mouse is never used as a fallback.
 
@@ -38,8 +40,8 @@ If the sandbox is down, Jarvis auto-starts Docker compose when Docker is availab
 | `jarvis sandbox start\|status\|stop\|screenshot\|click\|type\|open` | Direct VmController (click/type/open auto-start if down) |
 | `jarvis desktop "…"` (default) | Sandbox agent — see / click / type / browse / report |
 | `jarvis desktop --host "…"` | Legacy Windows host path — dry-run + confirm |
-| `jarvis brain "open chrome…"` | Brain classifies `desktop` → sandbox agent |
-| HUD: computer-use without “in sandbox” | Sandbox lane; chip `On sandbox…` / `Starting sandbox…` |
+| `jarvis brain "open chrome…"` / `jarvis brain "research marketing strategies"` | Local model classifies `desktop` → sandbox agent / goal loop |
+| HUD: task the local model sends to the sandbox | Sandbox lane; chip `On sandbox…` / `Starting sandbox…` |
 | HUD: `type hi on my windows desktop` | Host desktop — still dry-run + confirm |
 
 ## Safety

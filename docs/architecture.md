@@ -17,7 +17,8 @@ Host desktop path (legacy, gated):
   (dry_run + require_confirm in configs/safety.yaml desktop:)
 
 Sandbox desktop path (Phase 3 — default for GUI):
-  HUD/CLI computer-use (no "in sandbox" required) → DesktopAgent
+  HUD/CLI task → local Qwen2.5-7B decides sandbox vs chat/search
+    → DesktopAgent goal loop (invent steps: Chrome, search, read, report)
     → auto-start VmController if down → screenshot / xdotool / Chromium
   sandbox_vm: Ubuntu + XFCE + Xvfb + x11vnc + noVNC + Chromium
   Watch: http://127.0.0.1:6080/vnc.html — host mouse never hijacked

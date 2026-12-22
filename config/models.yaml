@@ -81,17 +81,14 @@ routing:
       - news about
       - current events
       - definition of
-    desktop:
-      - click
-      - browse
-      - open chrome
-      - your desktop
-      - your screen
+
+# Sandbox use is decided by the local dispatcher, not these keyword hints.
 
 # Sandboxed desktop agent (Phase 3 computer-use). Host mouse is never used.
 sandbox_agent:
   auto_start: true
   agent_max_steps: 8
+  goal_max_steps: 16
 
 # Phase 2 — local SearXNG (optional Docker) + DuckDuckGo HTML fallback (day one).
 web_search:

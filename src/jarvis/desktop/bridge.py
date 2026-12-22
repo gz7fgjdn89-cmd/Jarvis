@@ -28,7 +28,11 @@ from jarvis.desktop.updater import apply_updates, check_updates, schedule_ui_res
 from jarvis.routing.describe import truncate_screen_describe
 from jarvis.routing.policy import RoutingOrchestrator
 from jarvis.tools.desktop_agent import DesktopAgent
-from jarvis.tools.sandbox_route import needs_sandbox_desktop, wants_host_desktop
+from jarvis.tools.sandbox_route import (
+    SandboxRouteDecision,
+    decide_sandbox_route,
+    wants_host_desktop,
+)
 from jarvis.tools.vm_controller import (
     VmController,
     parse_sandbox_command,
@@ -141,8 +145,27 @@ class JarvisBridge:
 
     def _agent(self) -> DesktopAgent:
         if self._desktop_agent is None:
-            self._desktop_agent = DesktopAgent(vm=self._vm_controller())
+            orch = self._orchestrator()
+
+            def _chat(prompt: str) -> str:
+                chat_local = getattr(orch, "_chat_local", None)
+                if not callable(chat_local):
+                    return ""
+                turn = chat_local(prompt, intent="desktop")
+                return turn.text if getattr(turn, "ok", False) else ""
+
+            self._desktop_agent = DesktopAgent(vm=self._vm_controller(), chat=_chat)
         return self._desktop_agent
+
+    def _reason_sandbox(self, user_text: str) -> SandboxRouteDecision:
+        """Local model decides sandbox use. Fake HUD brains may omit this."""
+        orch = self._orchestrator()
+        reason = getattr(orch, "reason_sandbox", None)
+        if callable(reason):
+            decision = reason(user_text)
+            if isinstance(decision, SandboxRouteDecision):
+                return decision
+        return decide_sandbox_route(user_text, ask_model=None)
 
     def _orchestrator(self) -> Any:
         """Create the brain on first chat turn only — never during window open."""
@@ -748,14 +771,14 @@ class JarvisBridge:
         if looks_like_memory_command(user_text):
             return self._run_brain_turn(user_text)
 
-        # Phase 3: sandbox control, explicit sandbox phrases, or auto-routed
-        # computer-use (click/type/browse) — never the host mouse.
-        if (
-            wants_sandbox(user_text)
-            or parse_sandbox_command(user_text)
-            or needs_sandbox_desktop(user_text)
-        ):
-            return self._run_sandbox_turn(user_text)
+        # Phase 3: sandbox operator commands, or local-model task routing.
+        # Never the host mouse. Keyword lists are not the sandbox router.
+        if wants_sandbox(user_text) or parse_sandbox_command(user_text):
+            return self._run_sandbox_turn(user_text, goal=False)
+
+        sandbox_decision = self._reason_sandbox(user_text)
+        if sandbox_decision.use_sandbox:
+            return self._run_sandbox_turn(user_text, goal=sandbox_decision.goal)
 
         # Explicit *my screen* vision (or empty SEND glance) — legacy VLM describe.
         if is_screen_ask(user_text):
@@ -774,7 +797,7 @@ class JarvisBridge:
 
         return self._run_brain_turn(user_text)
 
-    def _run_sandbox_turn(self, user_text: str) -> dict[str, Any]:
+    def _run_sandbox_turn(self, user_text: str, *, goal: bool | None = None) -> dict[str, Any]:
         """Start/status/screenshot/click/type inside sandbox_vm (no host hijack)."""
         vm = self._vm_controller()
         control = parse_sandbox_command(user_text)
@@ -854,7 +877,7 @@ class JarvisBridge:
                 "hijack_host_desktop": False,
             }
 
-        agent_result = self._agent().run(user_text)
+        agent_result = self._agent().run(user_text, goal=goal)
         self.status.set("Idle")
         return {
             "ok": agent_result.ok,

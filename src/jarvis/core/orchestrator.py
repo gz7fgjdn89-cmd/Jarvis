@@ -15,7 +15,8 @@ from jarvis.core.memory import (
     build_memory_store,
     looks_like_memory_command,
 )
-from jarvis.routing.vision_http import http_get_json, http_json
+from jarvis.routing.vision_http import http_get_json, http_json, probe_url
+from jarvis.tools.sandbox_route import SandboxRouteDecision, decide_sandbox_route
 from jarvis.tools.web_search import (
     WebSearchTool,
     extract_search_query,
@@ -110,6 +111,7 @@ class BrainOrchestrator:
         web_search: WebSearchTool | None = None,
         memory: MemoryStore | None = None,
         desktop_agent: Any | None = None,
+        route_ask: Any | None = None,
     ) -> None:
         self.cfg = models_cfg if models_cfg is not None else load_models_config(config_dir)
         self.dispatcher = dict(self.cfg.get("dispatcher") or {})
@@ -128,6 +130,10 @@ class BrainOrchestrator:
         self.memory = memory if memory is not None else build_memory_store(config_dir=config_dir)
         # Lazy: sandbox Docker is only touched when a desktop turn actually runs.
         self._desktop_agent = desktop_agent
+        # Injected local-router ask (tests). Live path uses Qwen2.5-7B.
+        self._route_ask = route_ask
+        self._route_cache: tuple[str, SandboxRouteDecision] | None = None
+        self._last_sandbox_route: SandboxRouteDecision | None = None
 
     @staticmethod
     def looks_like_web_search(message: str) -> bool:
@@ -166,14 +172,14 @@ class BrainOrchestrator:
             return "web_search"
         if text.startswith("/desktop") or "desktop_agent" in text:
             return "desktop"
-        # Computer-use beats web_search when the user wants a real browser GUI.
         from jarvis.core.memory import looks_like_memory_command
-        from jarvis.tools.sandbox_route import needs_sandbox_desktop
 
         if looks_like_memory_command(message):
             return "memory"
 
-        if needs_sandbox_desktop(message):
+        # Local Qwen reasons about whether this task needs the sandboxed desktop.
+        # Keyword/phrase lists are not the sandbox router.
+        if self.reason_sandbox(message).use_sandbox:
             return "desktop"
         # Strong web cues beat keyword ties (e.g. simple_chat "what is" vs "on the web").
         if self.looks_like_web_search(text):
@@ -206,7 +212,9 @@ class BrainOrchestrator:
 
         intent = force_intent or self.classify_intent(message)
         if intent == "desktop":
-            return self._chat_desktop(message)
+            turn = self._chat_desktop(message)
+            self._ingest_durable_facts(message)
+            return turn
         if intent == "web_search":
             turn = self._chat_with_web(message)
         elif intent in self.force_grok:
@@ -318,6 +326,35 @@ class BrainOrchestrator:
             search_hits=list(result.hits),
         )
 
+    def reason_sandbox(self, message: str) -> SandboxRouteDecision:
+        """Local-model decision: does this request need the sandboxed desktop?"""
+        text = (message or "").strip()
+        if self._route_cache and self._route_cache[0] == text:
+            return self._route_cache[1]
+        decision = decide_sandbox_route(text, ask_model=self._ask_router_model)
+        self._route_cache = (text, decision)
+        self._last_sandbox_route = decision
+        return decision
+
+    def _ask_router_model(self, prompt: str) -> str:
+        if self._route_ask is not None:
+            return str(self._route_ask(prompt) or "")
+        if not self._local_dispatcher_reachable():
+            return ""
+        turn = self._chat_local(prompt, intent="simple_chat")
+        return turn.text if turn.ok else ""
+
+    def _local_dispatcher_reachable(self) -> bool:
+        ollama = dict(self.dispatcher.get("ollama") or {})
+        ollama_host = str(ollama.get("host") or "http://127.0.0.1:11434").rstrip("/")
+        tags = str(ollama.get("tags_path") or "/api/tags")
+        if probe_url(f"{ollama_host}{tags}", timeout=0.4):
+            return True
+        lm = dict(self.dispatcher.get("lmstudio") or {})
+        lm_host = str(lm.get("host") or "http://127.0.0.1:1234/v1").rstrip("/")
+        models_path = str(lm.get("models_path") or "/models")
+        return probe_url(f"{lm_host}{models_path}", timeout=0.4)
+
     def _desktop(self) -> Any:
         if self._desktop_agent is None:
             from jarvis.tools.desktop_agent import DesktopAgent
@@ -331,7 +368,15 @@ class BrainOrchestrator:
 
     def _chat_desktop(self, message: str) -> ChatTurn:
         agent = self._desktop()
-        result = agent.run(message)
+        decision = self._last_sandbox_route or self.reason_sandbox(message)
+        run = getattr(agent, "run")
+        try:
+            result = run(message, goal=bool(decision.goal) if decision.use_sandbox else None)
+        except TypeError:
+            result = run(message)
+        reason = result.reason
+        if decision.reason:
+            reason = f"{result.reason}; route={decision.source}: {decision.reason}"
         return ChatTurn(
             intent="desktop",
             lane="sandbox",
@@ -339,7 +384,7 @@ class BrainOrchestrator:
             model="vm_controller",
             text=result.text,
             ok=result.ok,
-            reason=result.reason,
+            reason=reason,
             screenshot_path=result.screenshot_path,
             novnc_url=result.novnc_url,
         )

@@ -196,8 +196,17 @@ def _run_desktop_in_sandbox(args: argparse.Namespace) -> int:
         if not ready.ok:
             print(sandbox_unavailable_prompt(ready.message))
             return 1
-        agent = DesktopAgent(vm=vm)
-        outcome = agent.run(phrase)
+        from jarvis.core.orchestrator import BrainOrchestrator
+
+        orch = BrainOrchestrator()
+
+        def _chat(prompt: str) -> str:
+            turn = orch._chat_local(prompt, intent="desktop")
+            return turn.text if turn.ok else ""
+
+        agent = DesktopAgent(vm=vm, chat=_chat)
+        # jarvis desktop forces the sandbox lane; the agent invents steps for goals.
+        outcome = agent.run(phrase, goal=None)
         print(outcome.text)
         return 0 if outcome.ok else 1
 

@@ -498,6 +498,93 @@ class VmController:
             meta={"url": safe, "hijack_host_desktop": False},
         )
 
+    def fetch_page_text(
+        self,
+        url: str,
+        *,
+        max_chars: int = 3500,
+        max_links: int = 8,
+    ) -> VmActionResult:
+        """Read a page from *inside* the sandbox container (not the host browser).
+
+        Used by the goal loop so a text-only 7B can still read sites when the
+        local VLM cannot share the 8 GB GPU with Qwen2.5-7B.
+        """
+        status = self.status()
+        if not status.meta.get("running"):
+            return VmActionResult(ok=False, message=status.message or "sandbox not running")
+        safe = (url or "").strip()
+        if not re.match(r"^https?://", safe, re.I):
+            return VmActionResult(
+                ok=False,
+                message="fetch_page_text: only http(s) URLs allowed",
+            )
+        limit = max(200, min(int(max_chars), 8000))
+        link_n = max(0, min(int(max_links), 20))
+        # Inline script: sandbox image already has python3. No host network fetch.
+        script = (
+            "import html, re, sys, urllib.request\n"
+            "url, limit, nlinks = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])\n"
+            "req = urllib.request.Request(url, headers={'User-Agent': 'JarvisSandbox/1.0'})\n"
+            "raw = urllib.request.urlopen(req, timeout=12).read().decode('utf-8', 'replace')\n"
+            "hrefs = re.findall(r'href=[\"\\'](https?://[^\"\\']+)', raw, flags=re.I)\n"
+            "clean = re.sub(r'(?is)<(script|style|noscript).*?>.*?</\\1>', ' ', raw)\n"
+            "text = html.unescape(re.sub(r'(?s)<[^>]+>', ' ', clean))\n"
+            "text = re.sub(r'\\s+', ' ', text).strip()\n"
+            "print('LINKS:')\n"
+            "seen = set()\n"
+            "for href in hrefs:\n"
+            "    if href in seen:\n"
+            "        continue\n"
+            "    seen.add(href)\n"
+            "    print(href)\n"
+            "    if len(seen) >= nlinks:\n"
+            "        break\n"
+            "print('TEXT:')\n"
+            "print(text[:limit])\n"
+        )
+        argv = self._exec_argv(
+            "python3",
+            "-c",
+            script,
+            safe,
+            str(limit),
+            str(link_n),
+        )
+        if argv is None:
+            return VmActionResult(ok=False, message="docker not found on PATH")
+        result = self._run_checked(argv, timeout=30.0, action="sandbox fetch_page_text")
+        if isinstance(result, VmActionResult):
+            return result
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            return VmActionResult(
+                ok=False,
+                message=f"sandbox page read failed: {err[:500]}",
+            )
+        body = (result.stdout or "").strip()
+        links: list[str] = []
+        text = body
+        if "TEXT:" in body:
+            head, _, tail = body.partition("TEXT:")
+            text = tail.strip()
+            if "LINKS:" in head:
+                for line in head.split("LINKS:", 1)[1].splitlines():
+                    href = line.strip()
+                    if href.startswith("http"):
+                        links.append(href)
+        preview = text if len(text) <= 80 else text[:77] + "..."
+        return VmActionResult(
+            ok=True,
+            message=f"sandbox read {safe}: {preview!r}",
+            meta={
+                "url": safe,
+                "text": text[:limit],
+                "links": links,
+                "hijack_host_desktop": False,
+            },
+        )
+
     def press_key(self, key: str) -> VmActionResult:
         """Send one allowlisted key (or chord) via xdotool. Host keyboard untouched."""
         if self._cfg.get("hijack_host_desktop") is True:
